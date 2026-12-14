@@ -1,0 +1,227 @@
+HW- UND MIGRATIONSPLAN – KURZFASSUNG
+====================================
+
+Ziel:
+  Die vorhandene Radar-/Kamera-/YOLO-/Kalman-Software schrittweise von der
+  Simulation auf einen sicheren realen Tracking-Prototyp übertragen.
+
+
+1. EMPFOHLENE HARDWARE
+----------------------
+
+Compute:
+  - NVIDIA Jetson Orin Nano Super Developer Kit, 8 GB
+  - NVMe SSD, mindestens 256 GB, sinnvoll 512 GB
+  - aktive Kühlung
+  - stabile DC/DC-Stromversorgung mit Sicherung und Spannungsüberwachung
+
+Tageslichtkamera:
+  - Arducam B0429 mit onsemi AR0234
+  - Global Shutter
+  - Farbe
+  - 1920 x 1200
+  - 30 FPS als erster stabiler Betriebsmodus
+  - 3,0 Mikrometer Pixel
+  - M12-Objektivanschluss
+  - ungefähr 22-mm-M12-Teleobjektiv
+  - ungefähr 15 Grad horizontales FOV
+
+Zusätzlich für den Prüfstand:
+  - passendes CSI-Kabel
+  - stabile Kamerahalterung
+  - Labornetzteil beziehungsweise abgesicherte Versorgung
+  - Monitor/Netzwerkzugang für Einrichtung
+  - Kühlkörper/Lüfter
+  - Stativ oder fester Kameraprüfstand
+
+Später auf der Drohne:
+  - separater Flight Controller, beispielsweise Pixhawk-Klasse mit PX4 oder
+    ArduPilot
+  - Jetson bleibt Companion Computer und steuert niemals direkt die Motoren
+  - optional stabilisiertes Gimbal
+  - Radarhardware mit dokumentierter Schnittstelle
+  - vibrationsfeste Halterung und geeignete Flugstromversorgung
+
+
+2. WARUM DIESE HARDWARE ZU UNSERER SOFTWARE PASST
+-------------------------------------------------
+
+Jetson Orin Nano Super:
+  - unterstützt CUDA und TensorRT direkt,
+  - passt zur vorhandenen ONNX -> TensorRT-FP16-Deploymentstrategie,
+  - die YOLO-Inferenz kann auf der GPU laufen,
+  - C++-, ROS-2- und OpenCV-Komponenten können übernommen werden,
+  - 8 GB reichen voraussichtlich für Kamera, TensorRT, Tracking, ROS 2 und
+    Logging, wenn Speicher und Queues begrenzt werden,
+  - NVMe bietet ausreichend Schreibgeschwindigkeit für Videos und Rosbags,
+  - später ist ein Wechsel auf ein stärkeres Orin-NX-Modul möglich, falls die
+    gemessene Leistung nicht reicht.
+
+AR0234-Kamera:
+  - Global Shutter verhindert die typischen geometrischen Verzerrungen eines
+    Rolling Shutters bei schneller Eigen- oder Zielbewegung,
+  - 1920 x 1200 liefert mehr native Zielpixel als eine reine 640er Kamera,
+  - die vorhandene Softwarestrategie nutzt einen nativen 960er Suchausschnitt
+    und danach einen 640er Trackingausschnitt,
+  - 30 FPS passt zur derzeitigen Simulations- und Video-Pipeline,
+  - M12 erlaubt eine kompakte Teleoptik,
+  - 15 Grad FOV ist bereits im aktuellen Simulationsprofil hinterlegt.
+
+Passung zur vorhandenen Software:
+  - YOLO-Gewichte und ONNX-Modell sind vorhanden,
+  - C++-Kalman-Filter ist vorhanden,
+  - Radar-zu-Kamera-Handoff ist vorhanden,
+  - ROS-2-Nachrichten und Topicstruktur sind vorhanden,
+  - Replay/HIL und Logging sind vorhanden,
+  - CPU-ONNX bleibt als Referenz/Fallback,
+  - TensorRT-FP16 ist als finales Jetson-Backend vorgesehen.
+
+
+3. THERMALKAMERA: WARUM VORERST NICHT
+-------------------------------------
+
+Thermal wird nicht grundsätzlich ausgeschlossen, aber erst nach einer stabilen
+RGB-Pipeline ergänzt.
+
+Gründe:
+  - brauchbare Thermalauflösung und passende Teleoptik sind deutlich teurer,
+  - günstige Thermalkameras besitzen häufig nur geringe Auflösung und liefern
+    bei großer Entfernung sehr wenige Zielpixel,
+  - Treiber, Bildformate und Radiometrie unterscheiden sich stark,
+  - das vorhandene YOLO-Modell ist nicht auf echten Thermalbildern trainiert,
+  - für Thermal wäre ein eigener Datensatz mit Annotationen nötig,
+  - RGB und Thermal müssten räumlich und zeitlich kalibriert werden,
+  - Sensorfusion, Synchronisation und zusätzliche Rechenlast erhöhen die
+    Komplexität deutlich,
+  - die aktuelle Pseudo-Thermal-Simulation ist kein Nachweis für reale
+    Thermalperformance.
+
+Vorgehen:
+  Zuerst RGB/AR0234, TensorRT, Kalibrierung und Tracking stabilisieren. Danach
+  Thermal als separates Arbeitspaket evaluieren und nur ergänzen, wenn reale
+  Nacht- oder Schlechtwetteranforderungen den zusätzlichen Aufwand rechtfertigen.
+
+
+4. MEILENSTEINE
+---------------
+
+M0 – Softwarebaseline sichern
+  - aktuellen Code committen und taggen
+  - Modelle und Checksummen sichern
+  - Referenzlauf und Config archivieren
+  - Dokumentation an den aktuellen AR0234-/960-/640-Stand anpassen
+
+M1 – Hardware kaufen
+  - Jetson, NVMe und Kühlung
+  - AR0234, CSI-Kabel und 22-mm-M12-Objektiv
+  - Stromversorgung, Sicherung und Prüfstandhalterung
+  - vor Bestellung JetPack-/Treiberkompatibilität prüfen
+
+M2 – Hardware am Prüfstand stabil betreiben
+  - JetPack installieren
+  - NVMe und Kühlung prüfen
+  - Kamera anschließen
+  - 1920 x 1200 bei 30 FPS mindestens 30 bis 60 Minuten testen
+  - Temperatur, Stromaufnahme, Frame Drops und Zeitstempel messen
+  - noch keine Montage auf der Drohne
+
+M3 – Kamera kalibrieren
+  - Intrinsik und Objektivverzeichnung bestimmen
+  - echte CameraInfo erzeugen
+  - Fokus und Belichtung festlegen
+  - Kamera-zu-Body- beziehungsweise Kamera-zu-Gimbal-Ausrichtung messen
+
+M4 – Vorhandene Software auf den Jetson bringen
+  - C++-ROS-Workspace für aarch64 bauen
+  - vorhandenes ONNX kopieren und prüfen
+  - TensorRT-FP16-Engine direkt auf dem Jetson bauen
+  - C++-Observer, Kalman, ROS-Nachrichten und Diagnostics starten
+  - CPU-Backend als Referenz behalten
+  - Replay eines Simulationslaufs auf dem Jetson durchführen
+
+M5 – Notwendige Softwareänderungen und Ergänzungen
+  - produktiven C++-TensorRT-Node implementieren
+  - CUDA-Puffer, Streams und begrenzte Queues verwenden
+  - reale 960er Such- und 640er Tracking-ROI-Logik implementieren
+  - echten AR0234-ROS-Kameratreiber anbinden
+  - vollständigen ROS-tf-Baum ergänzen
+  - Sensorzeitstempel und Zeitsynchronisation ergänzen
+  - reale Radar-, Gimbal- und Fahrzeugtelemetrie-Treiber ergänzen
+  - Mehrziel-/Track-ID-Assoziation für Radar ergänzen
+  - Kalmanrauschen und Handoff-Schwellen mit Realmessungen neu abstimmen
+  - Track-Lost- und Reacquisition-Verhalten definieren
+  - GPU-, CPU-, RAM-, Temperatur-, Power- und Queue-Diagnostik ergänzen
+  - Watchdog, Prozessneustart und Logrotation ergänzen
+
+M6 – Reale Bodenaufnahmen und Modellvalidierung
+  - echte AR0234-Bilder aus verschiedenen Entfernungen und Perspektiven sammeln
+  - Precision, Recall und False Positives messen
+  - Qualität nach Zielpixelgröße auswerten
+  - gegebenenfalls YOLO mit Realbildern nachtrainieren
+  - neues ONNX exportieren und TensorRT-Engine erneut bauen
+
+M7 – HIL und Fehlerfälle
+  - Simulationsdaten durch den realen C++-Pfad replayen
+  - Frame Drops, Verzögerungen, Radarverlust und Trackverlust injizieren
+  - echten Flight Controller zunächst nur lesend anbinden
+  - prüfen, dass jeder Fehler klar diagnostiziert wird
+  - sicherstellen, dass keine Prozesse nach Abbruch übrig bleiben
+
+M8 – Passiver Flugtest
+  - Jetson und Kamera vibrationsfest montieren
+  - Schwerpunkt, Stromversorgung und Kühlung prüfen
+  - Pilot fliegt; Software erkennt und trackt nur
+  - keine Flugbefehle aus dem Tracking
+  - Bilder, Detections, Telemetrie, Temperaturen und Leistung aufzeichnen
+
+M9 – Kooperative Zwei-Drohnen-Tests
+  - zunächst große Sicherheitsabstände
+  - gerade Flugwege, dann Querungen und moderate Kurven
+  - Radar-/Kamera-Handoff und Trackverlust real validieren
+  - Ground Truth über Logs beider Drohnen vergleichen
+
+M10 – Erst danach sichere Guidance
+  - separaten Guidance-Node entwickeln
+  - sicheren Begleit-/Standoff-Punkt statt Kontaktziel verwenden
+  - separaten Safety Supervisor ergänzen
+  - Mindestabstand, Geofence, Höhe, Geschwindigkeit und Kurvenrate begrenzen
+  - Pilot Override und Not-Abbruch erzwingen
+  - PX4/ArduPilot zunächst in SITL und HIL testen
+
+
+5. HÄUFIG VERGESSENE PUNKTE
+----------------------------
+
+Zusätzlich unbedingt berücksichtigen:
+
+  - Gesamtgewicht und Schwerpunkt der Drohne
+  - Kühlung im geschlossenen Fluggehäuse
+  - stabile Versorgung bei Lastspitzen
+  - elektromagnetische Störungen zwischen Jetson, Kamera, Radar und Funk
+  - Vibration und mechanisch gesicherter Kamerafokus
+  - Kamera-, Radar-, IMU- und Autopilot-Zeitsynchronisation
+  - vollständige Koordinatenrahmen und ENU-/NED-Konvertierung
+  - Speicherbedarf und NVMe-Schreibgeschwindigkeit
+  - Logrotation bei vollem Datenträger
+  - Software-/Modell-/TensorRT-/Kalibrierungsversion gemeinsam protokollieren
+  - unabhängiger Real-Testdatensatz statt nur Simulationsdaten
+  - Failsafes bei Kamera-, Radar-, GPS-, ROS- oder Jetson-Ausfall
+  - Pilot Override, Geofence und Return-to-Launch
+  - rechtliche Genehmigungen, Testgelände und klare Sicherheitsrollen
+  - Ersatzhardware und reproduzierbarer Neuaufbau eines zweiten Jetsons
+
+
+6. KURZEMPFEHLUNG
+-----------------
+
+Jetzt kaufen und am Tisch aufbauen:
+  Jetson Orin Nano Super 8 GB + NVMe + aktive Kühlung + AR0234 + ungefähr
+  22-mm-M12-Objektiv + stabile Stromversorgung.
+
+Danach in dieser Reihenfolge:
+  Kamera stabil betreiben -> kalibrieren -> TensorRT auf Jetson -> C++-ROI und
+  echte Treiber -> Bodenaufnahmen -> HIL -> passiver Flugtest -> kooperative
+  Flugtests -> erst zuletzt sichere, begrenzte Autopilot-Guidance.
+
+Thermal wird erst ergänzt, wenn die RGB-Pipeline stabil ist und reale
+Anforderungen den zusätzlichen Sensor, Datensatz und Fusionsaufwand rechtfertigen.

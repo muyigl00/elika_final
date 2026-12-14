@@ -1,0 +1,24 @@
+/**:
+  ros__parameters:
+    image_topic: /camera/image_raw
+    camera_info_topic: /camera/camera_info
+    gimbal_topic: /camera/gimbal_rpy
+    radar_topic: /radar/target_odometry
+    own_odometry_topic: /vehicle/odometry
+    detection_topic: /shahed/detection
+    report_topic: /shahed/tracking_report
+    world_frame: map
+    target_class_id: 2
+    target_class_name: shahed
+    confidence_threshold: 0.20
+    input_size: 640
+    kalman_acceleration_std_mps2: 12.0
+    radar_position_std_m: 5.0
+    radar_timeout_s: 0.5
+    odometry_timeout_s: 0.2
+    detection_timeout_s: 0.5
+    stable_detection_hits: 3
+    stable_detection_window: 5
+    vision_range_noise_fraction: 0.05
+    vision_min_position_std_m: 2.0
+    cpa_horizon_s: 120.0

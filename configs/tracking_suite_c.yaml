@@ -1,0 +1,70 @@
+base_config: configs/intercept.yaml
+case_timeout_sec: 900
+cases:
+  - id: direct_center_600
+    target_speed_kmh: 600
+    pursuer_speed_kmh: 750
+    closest_approach_m: 50
+    target_yaw_deg: 90
+
+  - id: offset_750_speed_325
+    target_speed_kmh: 325
+    pursuer_speed_kmh: 450
+    closest_approach_m: 750
+    target_yaw_deg: 90
+
+  - id: offset_3500_speed_475
+    target_speed_kmh: 475
+    pursuer_speed_kmh: 625
+    closest_approach_m: 3500
+    target_yaw_deg: 90
+
+  - id: wide_curve_300
+    target_speed_kmh: 300
+    pursuer_speed_kmh: 450
+    closest_approach_m: 2400
+    target_yaw_deg: 60
+    maneuver:
+      lateral_amplitude_m: 500
+      lateral_change_interval_s: 36
+      transition_duration_s: 12
+      random_seed: 555
+
+  - id: dynamic_500
+    target_speed_kmh: 500
+    pursuer_speed_kmh: 650
+    closest_approach_m: 900
+    target_yaw_deg: 120
+    maneuver:
+      lateral_amplitude_m: 350
+      lateral_change_interval_s: 20
+      altitude_amplitude_m: 35
+      altitude_change_interval_s: 29
+      transition_duration_s: 6
+      random_seed: 666
+
+  - id: speed_change_550
+    target_speed_kmh: 550
+    pursuer_speed_kmh: 700
+    closest_approach_m: 1400
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 45
+      speed_change_interval_s: 19
+      transition_duration_s: 6
+      random_seed: 777
+
+  - id: rear_aspect_450
+    target_speed_kmh: 450
+    pursuer_speed_kmh: 625
+    closest_approach_m: 3200
+    target_yaw_deg: 180
+    maneuver:
+      speed_variation_kmh: 25
+      speed_change_interval_s: 26
+      lateral_amplitude_m: 225
+      lateral_change_interval_s: 31
+      altitude_amplitude_m: 50
+      altitude_change_interval_s: 34
+      transition_duration_s: 9
+      random_seed: 888

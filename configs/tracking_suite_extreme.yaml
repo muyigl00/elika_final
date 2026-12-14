@@ -1,0 +1,121 @@
+# Seven deliberately different active-interception cases. Coordinated turns use
+# a conservative 35 degree maximum bank assumption for a large fixed-wing UAV;
+# this is a scenario limit, not a measured Shahed flight-envelope claim.
+base_config: configs/intercept.yaml
+case_timeout_sec: 900
+cases:
+  - id: max_right_turn_300
+    target_speed_kmh: 300
+    pursuer_speed_kmh: 500
+    closest_approach_m: 2500
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 8
+      altitude_amplitude_m: 5
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 8, duration_s: 28, bank_deg: -35, ramp_s: 3}
+
+  - id: max_left_turn_325
+    target_speed_kmh: 325
+    pursuer_speed_kmh: 525
+    closest_approach_m: 500
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 12
+      altitude_amplitude_m: 8
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 8, duration_s: 28, bank_deg: 35, ramp_s: 3}
+
+  - id: maximum_s_turn_350
+    target_speed_kmh: 350
+    pursuer_speed_kmh: 550
+    closest_approach_m: 1600
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 15
+      altitude_amplitude_m: 12
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 8, duration_s: 20, bank_deg: -35, ramp_s: 3}
+        - {start_s: 30, duration_s: 20, bank_deg: 35, ramp_s: 3}
+
+  - id: high_speed_long_arc_450
+    target_speed_kmh: 450
+    pursuer_speed_kmh: 650
+    closest_approach_m: 2800
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 18
+      altitude_amplitude_m: 10
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 6, duration_s: 35, bank_deg: -35, ramp_s: 4}
+
+  - id: climbing_tight_turn_400
+    target_speed_kmh: 400
+    pursuer_speed_kmh: 600
+    closest_approach_m: 2000
+    target_yaw_deg: 90
+    maneuver:
+      speed_variation_kmh: 15
+      altitude_amplitude_m: 80
+      altitude_change_interval_s: 18
+      transition_duration_s: 5
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 8, duration_s: 32, bank_deg: 32, ramp_s: 4}
+
+  - id: rear_chase_after_center_300
+    target_speed_kmh: 300
+    pursuer_speed_kmh: 550
+    closest_approach_m: 300
+    target_yaw_deg: 90
+    maximum_sim_time_s: 240
+    intercept:
+      launch_trigger: after_target_x
+      launch_after_target_x_m: 500
+    maneuver:
+      speed_variation_kmh: 10
+      lateral_amplitude_m: 5
+      altitude_amplitude_m: 5
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments: []
+
+  - id: rear_chase_turn_after_pass_350
+    target_speed_kmh: 350
+    pursuer_speed_kmh: 625
+    closest_approach_m: 700
+    target_yaw_deg: 90
+    maximum_sim_time_s: 240
+    intercept:
+      launch_trigger: after_target_x
+      launch_after_target_x_m: 800
+    maneuver:
+      speed_variation_kmh: 15
+      altitude_amplitude_m: 20
+    flight_path:
+      mode: coordinated_turns
+      max_bank_deg: 35
+      align_yaw_to_velocity: true
+      segments:
+        - {start_s: 70, duration_s: 25, bank_deg: -30, ramp_s: 3}

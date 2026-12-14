@@ -1,0 +1,48 @@
+{
+  "format": "ONNX",
+  "source_model": "models/detector/shahed_full_best.pt",
+  "source_sha256": "200004829b3715b5d767747f9f10bff56c6c345c3a78d9b5b64de6f8eb665d1a",
+  "onnx_model": "models/deployment/shahed_yolo26n_p2_640.onnx",
+  "onnx_sha256": "b94df03d677643c33cc9e13df1041223060da11c12793ceafd965aa829990bf9",
+  "opset": 17,
+  "batch": 1,
+  "input_size": [
+    640,
+    640
+  ],
+  "input_dtype": "float32",
+  "dynamic_shapes": false,
+  "embedded_nms": false,
+  "classes": {
+    "0": "bird",
+    "1": "not",
+    "2": "shahed"
+  },
+  "strides": [
+    4.0,
+    8.0,
+    16.0,
+    32.0
+  ],
+  "inputs": {
+    "images": [
+      1,
+      3,
+      640,
+      640
+    ]
+  },
+  "outputs": {
+    "output0": [
+      1,
+      300,
+      6
+    ]
+  },
+  "deployment": {
+    "neutral_format": true,
+    "x86_or_jetson_backend": "TensorRT FP16",
+    "firefly_cam_3576q38_backend": "RKNN INT8",
+    "firefly_compiled_model": "deploy/firefly/models/shahed_yolo26n_p2_640_int8.rknn"
+  }
+}

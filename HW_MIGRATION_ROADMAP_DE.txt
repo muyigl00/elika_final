@@ -1,0 +1,2085 @@
+HARDWARE-MIGRATIONSPLAN: VON DER SIMULATION ZUM REALEN FLUGSYSTEM
+=================================================================
+
+Projekt:
+  elika
+
+Stand dieses Dokuments:
+  14.11.2026
+
+Zielplattform:
+  NVIDIA Jetson Orin Nano Super Developer Kit, 8 GB
+
+Vorgesehene Tageslichtkamera:
+  Arducam B0429 / onsemi AR0234, Global Shutter, Farbe
+
+Zweck des Dokuments:
+  Dieses Dokument beschreibt detailliert:
+
+  1. was im Projekt bereits umgesetzt ist,
+  2. wie Simulation und Realpfad derzeit voneinander getrennt sind,
+  3. welche Hardware und Software für den realen Aufbau benötigt werden,
+  4. welche Entwicklungsschritte noch fehlen,
+  5. in welcher Reihenfolge diese Schritte durchgeführt werden sollten,
+  6. welche messbaren Abnahmekriterien pro Meilenstein gelten,
+  7. wann das System als flugtauglicher, sicherer Tracking-Prototyp gelten kann.
+
+
+0. WICHTIGE ABGRENZUNG
+======================
+
+Die Simulation enthält eine aktive Verfolgung und kann einen Kontakt zwischen
+zwei simulierten Kollisionskörpern auswerten. Das ist ein Simulations- und
+Algorithmentest.
+
+Der reale Softwarepfad enthält aktuell absichtlich KEINE Befehlsausgabe an
+Motoren, Autopilot, PX4, ArduPilot oder einen Offboard-Controller. Er gibt nur
+Detections, Tracks, Diagnosedaten und eine passive Closest-Point-of-Approach-
+Schätzung aus.
+
+Für reale Flugversuche muss der Endzustand zunächst eine sichere Verfolgung mit
+definiertem Mindestabstand sein. Erforderlich sind dabei mindestens:
+
+  - Geofence,
+  - Höhen- und Geschwindigkeitsbegrenzungen,
+  - Pilot Override,
+  - manueller Not-Abbruch,
+  - automatischer Abbruch bei veralteten Sensordaten,
+  - automatischer Abbruch bei Verlust des Tracks,
+  - Mindestabstand zur Zieldrohne,
+  - getrennte Flugräume und ein abgestimmter Testplan.
+
+Ein realer Kontakt ist kein zulässiges Abnahmekriterium. Die simulierte
+Kontaktprüfung wird im Realbetrieb durch einen sicheren Abfang-, Begleit- oder
+Standoff-Punkt ersetzt.
+
+
+1. AKTUELLER PROJEKTSTAND
+=========================
+
+1.1 Native, containerfreie Entwicklungsumgebung
+------------------------------------------------
+
+Das Projekt läuft nativ und verwendet keine Docker- oder Apptainer-Runtime.
+Die x86-Entwicklungsumgebung wird durch genau eine lokale Pixi-Umgebung
+bereitgestellt.
+
+Vorhanden sind:
+
+  - ROS 2 Jazzy,
+  - Gazebo Harmonic,
+  - Ogre2 Rendering,
+  - CUDA-12.8-Userspace-Bibliotheken,
+  - PyTorch 2.11.0 mit CUDA 12.8,
+  - torchvision 0.26.0,
+  - Ultralytics 8.4.148,
+  - OpenCV,
+  - cv_bridge,
+  - ONNX 1.19,
+  - C++17-Compiler und Buildwerkzeuge,
+  - pytest und projektinterne Tests.
+
+Auf einem neuen x86_64-Linux-System reicht grundsätzlich:
+
+  bash scripts/setup.sh
+  bash scripts/verify.sh
+
+Voraussetzungen des Hosts:
+
+  - x86_64 Linux,
+  - funktionierender proprietärer NVIDIA-Treiber,
+  - nvidia-smi muss funktionieren,
+  - Internetzugang bei der ersten Installation,
+  - bash, curl und tar,
+  - ausreichend Speicherplatz für etwa 5 bis 8 GB Umgebung plus Aufnahmen.
+
+Nicht benötigt werden:
+
+  - root oder sudo,
+  - Docker,
+  - Apptainer,
+  - systemweit installiertes ROS,
+  - systemweit installiertes CUDA Toolkit,
+  - eine zusätzliche venv- oder Conda-Umgebung.
+
+Wichtig für den Jetson:
+  Der vorhandene Pixi-Lock ist für x86_64. Der Jetson ist aarch64 und verwendet
+  JetPack sowie die darin enthaltenen CUDA-/TensorRT-Versionen. Die komplette
+  Gazebo-Entwicklungsumgebung wird nicht auf den Jetson kopiert. Auf dem Jetson
+  wird nur die reale Inferenz- und Tracking-Pipeline installiert.
+
+
+1.2 Aktuelle Simulationsarchitektur
+-----------------------------------
+
+Die Simulation bildet derzeit folgende Komponenten ab:
+
+  A. Radarbereich
+     - Mittelpunkt ist die Startposition der eigenen Drohne.
+     - Standard-Radarradius: 7.000 m.
+     - Das Ziel startet außerhalb des Radarradius.
+     - Radarpositionen enthalten konfigurierbares Messrauschen.
+     - Radaraktualisierung standardmäßig mit 10 Hz.
+
+  B. Zieldrohne
+     - Bewegliches Shahed-3D-Modell in Gazebo.
+     - Standardgeschwindigkeit: 300 km/h.
+     - Normale Testbewegung mit gelegentlichen, geglätteten Änderungen.
+     - Geschwindigkeitsvariation standardmäßig +/-25 km/h.
+     - Laterale Variation standardmäßig +/-15 m.
+     - Höhenvariation standardmäßig +/-10 m.
+     - Änderungen erfolgen nicht in jedem Frame, sondern mit längeren Haltezeiten
+       und geglätteten Übergängen.
+     - Zusätzliche Testsuiten enthalten Kurven, S-Kurven, Höhenwechsel,
+       unterschiedliche Anflugrichtungen und Verfolgung von hinten.
+
+  C. Eigene simulierte Drohne
+     - Start am Mittelpunkt der Radarstation.
+     - Standard-Maximalgeschwindigkeit: 400 km/h.
+     - Vereinfachtes kinematisches Flugmodell.
+     - Steuerung mit 30 Hz.
+     - Vor Kameraübernahme wird ein radarbasierter zukünftiger Kreuzungspunkt
+       geschätzt und angeflogen.
+
+  D. Kamera
+     - Profil: Arducam B0429 / onsemi AR0234.
+     - Farbkamera.
+     - Native Auflösung: 1920 x 1200.
+     - Bildrate: 30 FPS.
+     - Global Shutter wird als gleichzeitiger Frame-Snapshot modelliert.
+     - Pixelgröße: 3,0 Mikrometer.
+     - Aktive Sensorfläche: 5,76 x 3,60 mm.
+     - Objektivanschluss: M12.
+     - Simulierte Brennweite: 21,88 mm.
+     - Horizontales FOV: 15 Grad.
+     - Far Clip: 12.000 m.
+     - Ogre2 rendert die Kamera auf der GPU.
+
+     Noch nicht physikalisch kalibriert simuliert werden:
+       - reales AR0234-Ausleserauschen,
+       - Shot Noise,
+       - reale Bayer-Demosaicing-Artefakte,
+       - reale Belichtungsregelung,
+       - reale Objektiv-MTF,
+       - Streulicht, Lens Flare und Verschmutzung,
+       - Vibrationen und mechanische Gimbalfehler,
+       - reales atmosphärisches Flimmern und Dunst.
+
+  E. Frühe Kandidatenerkennung
+     - Ein einfacher Bilddifferenz-/Blob-Pfad kann kleine bewegte Regionen als
+       Kandidaten markieren.
+     - Ein Kandidat ist noch keine semantische Klassifikation.
+     - Ein Kandidat übernimmt nicht automatisch die Flugnavigation.
+
+  F. YOLO
+     - Vorhandenes PyTorch-Modell:
+       models/detector/shahed_full_best.pt
+     - Zielklasse: shahed.
+     - P2-Head für kleine Objekte ist vorhanden.
+     - Simulation verwendet CUDA auf der zugewiesenen NVIDIA-GPU.
+     - YOLO-Inferenzfrequenz standardmäßig 10 Hz.
+     - Confidence-Schwelle standardmäßig 0,20.
+     - IoU-Schwelle standardmäßig 0,45.
+     - Während Radarführung: 960 x 960 Pixel großer nativer Bildausschnitt.
+     - Nach stabiler Kameraübernahme: 640 x 640 Pixel großer Tracking-Ausschnitt.
+     - Dadurch wird nicht das komplette 1920-x-1200-Bild unnötig auf eine kleine
+       Eingabe heruntergerechnet.
+
+  G. Radar-Kalman-Filter
+     - Dreidimensionales Constant-Velocity-Modell.
+     - Nutzt Radarposition und geschätzte Geschwindigkeit.
+     - Sagt einen zukünftigen Kreuzungs-/Abfangpunkt voraus.
+     - Radarführung und virtuelle Kameraausrichtung werden geglättet.
+     - Die Gimbal-Drehrate wird begrenzt, um starkes Eiern durch einzelne
+       verrauschte Radarmessungen zu vermeiden.
+
+  H. Kamera-Handoff
+     - Der Wechsel erfolgt erst nach stabiler semantischer YOLO-Erkennung.
+     - Standardkriterium: drei Treffer innerhalb eines Fensters von fünf
+       Inferenzframes.
+     - Der Wechsel ist gelatcht: Nach der Kameraübernahme wird nicht mehr
+       zwischen Radar und Kamera hin- und hergeschaltet.
+     - Radar dient danach nicht als versteckter Navigations-Fallback.
+
+  I. Visuelles Tracking
+     - Bildbasierter Constant-Velocity-Kalman-Filter.
+     - Zusätzlich dreidimensionaler visueller Welt-Kalman-Filter.
+     - Updates stammen nach dem Handoff aus YOLO-Bounding-Boxen.
+     - Bounding-Box-Zentrum liefert die Sichtlinie.
+     - Bounding-Box-Größe dient als grobe Entfernungsschätzung, initialisiert
+       aus dem Radarzustand beim Handoff.
+     - Bei ausbleibender Detection kann kurzfristig prädiziert werden.
+     - Die Navigation nutzt visuell geschätzte Sichtlinienraten und einen
+       vorhergesagten Schnittpunkt.
+
+  J. Simulierte Navigation
+     - Vor Handoff: radarbasierter vorhergesagter Schnittpunkt.
+     - Nach Handoff: kamera-/YOLO-basierter visueller 3D-Kalman-Zustand.
+     - Proportional-Navigation begrenzt Gier- und Steigrate.
+     - Nah am Ziel kann ein Terminal Course Lock aktiviert werden.
+
+  K. Simulierte Kontaktprüfung
+     - Gazebo-Rigid-Body-Kontaktsensor.
+     - Ziel als Box-Collider.
+     - Eigene Drohne als Sphere-Collider.
+     - Zusätzlicher kontinuierlicher Sphere/Box-Sweep verhindert Tunnelling
+       zwischen zwei 30-Hz-Zuständen.
+     - Die alte reine Distanzschwelle wird nur noch protokolliert und gilt nicht
+       als physikalischer Kontakt.
+
+  L. Abbruchbedingungen
+     - Physikalischer Kontakt in der Simulation.
+     - Ziel verlässt den relevanten Bereich.
+     - maximale Simulationsdauer.
+     - Miss-Abbruch nach einem nahen Vorbeiflug: Wenn der Abstand über mehrere
+       Frames wieder wächst, wird der Versuch als verfehlt beendet.
+     - Fehler, Timeout, SIGINT und SIGTERM führen zur Prozessbereinigung.
+
+  M. Aufzeichnung
+     - Kameravideo mit Overlays.
+     - Radar-Topdown-Video.
+     - radar_final.png.
+     - Event-Screenshots.
+     - frames.jsonl mit Daten pro Frame.
+     - result.json mit zusammengefasstem Ergebnis.
+     - Logs mit Komponenten- und Prozessinformationen.
+
+
+1.3 Letzte technische Validierung des neuen Kameraprofils
+---------------------------------------------------------
+
+SLURM-Job:
+  154336
+
+Cluster-GPU:
+  NVIDIA L40S
+
+Laufstatus:
+  COMPLETED, Exit Code 0
+
+Laufzeit:
+  2 Minuten 33 Sekunden
+
+Ergebnis:
+  - Terminierung: physical_contact in der Simulation
+  - verarbeitete Frames: 1.355
+  - Frames mit YOLO-Erkennung: 11
+  - Kamera-Handoffs: genau 1
+  - minimaler Mittelpunktabstand: ca. 2,255 m
+  - physikalischer Simulationskontakt: ja
+
+Dieser Lauf bestätigt:
+  - AR0234-Konfiguration wird geladen,
+  - 1920 x 1200 / 30 FPS wird gerendert,
+  - 960er Erfassung und 640er Tracking funktionieren im Simulationspfad,
+  - YOLO läuft auf der L40S,
+  - der gelatchte Radar-zu-Kamera-Wechsel funktioniert,
+  - die simulierte Kontaktprüfung funktioniert.
+
+Dieser Lauf bestätigt NICHT:
+  - reale AR0234-Bildqualität,
+  - reale Erkennungsreichweite,
+  - reale Jetson-Latenz,
+  - reales TensorRT-Verhalten,
+  - reale Flugregelung,
+  - reale Radar-Kamera-Kalibrierung.
+
+
+1.4 Aktueller Real-/HIL-Pfad
+----------------------------
+
+Der Realpfad ist überwiegend in C++ implementiert und befindet sich unter:
+
+  src/real_observer/
+  src/shahed_real_interfaces/
+
+Vorhandene ROS-2-Nodes:
+
+  1. shahed_onnx_detector
+     - C++.
+     - OpenCV-DNN.
+     - Lädt das vorhandene 640-x-640-ONNX-Modell.
+     - CPU-Backend ist vorhanden.
+     - OpenCV-CUDA-FP16 kann gewählt werden, wenn das verwendete OpenCV mit
+       CUDA-DNN-Unterstützung gebaut wurde.
+     - Liest sensor_msgs/Image.
+     - Führt Letterboxing aus.
+     - Publiziert eine typisierte TargetDetection-Nachricht.
+     - Gibt Bounding Box, Confidence, Klasse, Inferenzzeit und Backend aus.
+
+  2. shahed_real_observer
+     - C++.
+     - Empfängt Kamera-Detections, CameraInfo, Radarzustand, Eigenodometrie und
+       Gimbalwinkel.
+     - Besitzt einen 3D-Constant-Velocity-Kalman-Filter.
+     - Initialisiert den Track aus Radarposition und Radargeschwindigkeit.
+     - Berechnet aus Bounding-Box-Zentrum und CameraInfo einen Sichtstrahl.
+     - Nutzt die Bounding-Box-Größe für eine grobe visuelle Entfernungsschätzung.
+     - Wechselt nach stabiler Erkennung von RADAR auf VISION.
+     - Prüft Datenalter und monotone Zeitstempel.
+     - Schätzt passiv den Closest Point of Approach.
+     - Publiziert TrackingReport und /diagnostics.
+     - Publiziert keinerlei Aktuator- oder Autopilotbefehle.
+
+Vorhandene typisierte Nachrichten:
+
+  TargetDetection.msg
+    - Zeitstempel und Frame-ID
+    - Bildbreite und Bildhöhe
+    - Bounding-Box-Zentrum
+    - Bounding-Box-Breite und -Höhe
+    - Confidence
+    - Klassen-ID und Klassenname
+    - Inferenzzeit
+    - Backendname
+
+  TrackingReport.msg
+    - Modus und Quelle
+    - Freshness von Radar, Odometrie und Detection
+    - Gültigkeit des Tracks
+    - Zielposition und Zielgeschwindigkeit
+    - Zeitpunkt und Distanz des vorhergesagten Closest Point of Approach
+    - letzte Detection-Confidence
+    - Statusmeldung
+
+Erwartete ROS-2-Eingänge:
+
+  /camera/image_raw
+    sensor_msgs/Image
+
+  /camera/camera_info
+    sensor_msgs/CameraInfo
+
+  /camera/gimbal_rpy
+    geometry_msgs/Vector3Stamped
+
+  /radar/target_odometry
+    nav_msgs/Odometry
+
+  /vehicle/odometry
+    nav_msgs/Odometry
+
+Ausgänge:
+
+  /shahed/detection
+    shahed_real_interfaces/TargetDetection
+
+  /shahed/tracking_report
+    shahed_real_interfaces/TrackingReport
+
+  /diagnostics
+    diagnostic_msgs/DiagnosticArray
+
+Vorhandene HIL-Funktion:
+
+  - Ein gespeicherter Gazebo-Lauf kann über
+    scripts/real/replay_simulation.py in die realen ROS-2-Topics zurückgespielt
+    werden.
+  - Der C++-Observer verarbeitet dann die Replay-Daten statt interner
+    Simulationsvariablen.
+  - scripts/smoke_real_hil.sh prüft den Pfad automatisiert.
+  - Rosbag-Aufzeichnung ist über scripts/record_real.sh vorgesehen.
+
+
+1.5 Modell- und Deploymentstand
+-------------------------------
+
+Vorhanden:
+
+  PyTorch-Checkpoint:
+    models/detector/shahed_full_best.pt
+
+  Neutrales ONNX-Modell:
+    models/deployment/shahed_yolo26n_p2_640.onnx
+
+  ONNX-Metadaten:
+    models/deployment/shahed_yolo26n_p2_640.json
+
+  Eigenschaften:
+    - kleines YOLO26n-P2-Modell,
+    - P2-Head für kleine Ziele,
+    - statischer 640-x-640-Export,
+    - ONNX als portables Austauschformat.
+
+Vorhandene TensorRT-Vorbereitung:
+
+  scripts/prepare_jetson_fp16.sh
+    - verweigert bewusst den Lauf auf x86,
+    - soll auf dem aarch64-Jetson ausgeführt werden.
+
+  scripts/build_tensorrt_fp16.sh
+    - verwendet trtexec,
+    - baut ein FP16-Engine-File,
+    - erzeugt Timing Cache, Log und Zeitmessdaten,
+    - weist darauf hin, dass das Engine-File plattform-, TensorRT- und
+      GPU-spezifisch ist.
+
+Noch nicht vorhanden:
+
+  - ein produktiver C++-TensorRT-Inferenz-Node,
+  - CUDA-Pinned-Memory und asynchrone H2D/D2H-Pipeline,
+  - direkte CSI-/Argus-Zero-Copy-Anbindung,
+  - dynamische 960/640-ROI-Logik im realen C++-Node,
+  - reales Jetson-Benchmarkprotokoll,
+  - INT8-Kalibrierung und Qualitätsvergleich,
+  - automatische Wahl zwischen TensorRT und CPU-Fallback im gleichen Node.
+
+
+1.6 Wichtiger Unterschied zwischen Simulation und Realpfad
+----------------------------------------------------------
+
+Simulation:
+  - Python/Ultralytics/PyTorch-CUDA für YOLO.
+  - 960er Erfassungs-ROI und 640er Tracking-ROI.
+  - aktive simulierte Navigation.
+  - Radar- und Kamerazustände sind innerhalb der Simulation verfügbar.
+  - physikalischer Kontakt wird nur in Gazebo ausgewertet.
+
+Realpfad:
+  - C++/OpenCV-DNN mit statischem 640er ONNX-Modell.
+  - derzeit Verarbeitung des vollständigen Eingangbildes mit Letterboxing.
+  - passives Tracking und CPA-Bericht.
+  - keine Autopilotbefehle.
+  - echte Sensor- und Fahrzeugtreiber fehlen noch.
+
+Die Simulation kann deshalb nicht einfach unverändert auf den Jetson kopiert
+werden. Es müssen die geprüften Algorithmen in den realen C++-Datenpfad
+überführt und dort erneut validiert werden.
+
+
+1.7 EXPLIZITE ÜBERNAHMEMATRIX: WAS HABEN WIR, WAS KANN BLEIBEN, WAS FEHLT?
+-------------------------------------------------------------------------
+
+Diese Einteilung ist für die weitere Planung entscheidend. „In der Simulation
+vorhanden“ bedeutet nicht automatisch „auf einer echten Drohne direkt
+einsetzbar“. Es gibt vier unterschiedliche Kategorien.
+
+
+KATEGORIE A: BEREITS VORHANDEN UND GRUNDSÄTZLICH 1:1 ÜBERNEHMBAR
+----------------------------------------------------------------
+
+Die folgenden Bestandteile sind bereits für den Realpfad gebaut. Ihr
+Quellcode beziehungsweise ihr Datenformat kann grundsätzlich unverändert auf
+dem Jetson weiterverwendet werden. Er muss dort trotzdem erneut gebaut und mit
+echten Eingangsdaten getestet werden.
+
+  1. Neutrales YOLO-ONNX-Modell
+
+     Datei:
+       models/deployment/shahed_yolo26n_p2_640.onnx
+
+     Übernehmbar:
+       - Netzarchitektur,
+       - trainierte Gewichte,
+       - P2-Head,
+       - 640-x-640-Ein-/Ausgabeformat,
+       - Klassenstruktur.
+
+     Nicht 1:1 übernehmbar ist ein TensorRT-Engine-File. Das Engine muss auf
+     dem Jetson mit dessen TensorRT-Version neu gebaut werden.
+
+  2. PyTorch-Checkpoint als Trainings- und Exportquelle
+
+     Datei:
+       models/detector/shahed_full_best.pt
+
+     Übernehmbar:
+       - Gewichte,
+       - erneuter ONNX-Export,
+       - erneutes Fine-Tuning mit Realaufnahmen.
+
+     Der PyTorch-Checkpoint soll auf dem Jetson nicht die primäre
+     Produktionsinferenz ausführen. Dafür ist TensorRT FP16 vorgesehen.
+
+  3. ROS-2-Nachricht TargetDetection
+
+     Datei:
+       src/shahed_real_interfaces/msg/TargetDetection.msg
+
+     1:1 nutzbar für:
+       - Bounding Box,
+       - Confidence,
+       - Klasse,
+       - Bildgröße,
+       - Zeitstempel,
+       - Inferenzzeit,
+       - Backendbezeichnung.
+
+     Vorteil:
+       Der Detektor kann später intern von OpenCV-DNN auf TensorRT wechseln,
+       ohne dass der Tracker seine Eingangsschnittstelle ändern muss.
+
+  4. ROS-2-Nachricht TrackingReport
+
+     Datei:
+       src/shahed_real_interfaces/msg/TrackingReport.msg
+
+     1:1 nutzbar für:
+       - Trackstatus,
+       - Quelle RADAR/VISION,
+       - Freshness-Flags,
+       - Zielposition,
+       - Zielgeschwindigkeit,
+       - CPA-Zeit und CPA-Distanz,
+       - Diagnose-/Statusinformation.
+
+     Später können zusätzliche Nachrichten für Guidance und Safety ergänzt
+     werden. TrackingReport selbst kann als passive Statusschnittstelle
+     erhalten bleiben.
+
+  5. C++-Kalman-Kern
+
+     Dateien:
+       src/real_observer/include/shahed_real/observer_core.hpp
+       src/real_observer/src/observer_core.cpp
+
+     1:1 nutzbar:
+       - dreidimensionales Constant-Velocity-Modell,
+       - Predict-Schritt,
+       - Positionsupdate,
+       - Zustand aus Position und Geschwindigkeit,
+       - mathematische Hilfsfunktionen.
+
+     Voraussetzung:
+       Die echten Messungen müssen vorher korrekt zeitgestempelt und in das
+       gleiche Weltkoordinatensystem transformiert werden.
+
+  6. CPA-Berechnung
+
+     Bestandteil von observer_core.cpp.
+
+     1:1 nutzbar:
+       - passive Berechnung von Zeitpunkt und Abstand der nächsten Annäherung.
+
+     Diese Berechnung erzeugt keinen Flugsteuerbefehl und kann deshalb direkt
+     als Beobachtungs-/Sicherheitsinformation weiterverwendet werden.
+
+  7. Sichtstrahlberechnung aus einer Detection
+
+     Funktion:
+       camera_detection_world_ray(...)
+
+     1:1 als mathematische Grundlage nutzbar:
+       - Bounding-Box-Zentrum zu Kamerasichtstrahl,
+       - Berücksichtigung von Brennweite und Kameraausrichtung.
+
+     Voraussetzung:
+       Reale CameraInfo, reale Extrinsik, korrekte Gimbalwinkel und korrekte
+       ROS-Koordinatenrahmen müssen geliefert werden.
+
+  8. FreshnessMonitor und Timestamp-Prüfungen
+
+     1:1 nutzbar:
+       - Erkennung veralteter Sensordaten,
+       - Ablehnung rückwärts laufender Zeitstempel,
+       - Grundlage für Track-Lost und sichere Fehlerzustände.
+
+  9. Grundstruktur des passiven C++-Observers
+
+     Datei:
+       src/real_observer/src/observer_node.cpp
+
+     1:1 nutzbare Bestandteile:
+       - ROS-Subscriptions,
+       - Radarinitialisierung,
+       - CameraInfo-Verarbeitung,
+       - Gimbalwinkel-Verarbeitung,
+       - stabiler RADAR-zu-VISION-Handoff,
+       - Kalman-Predict/Update-Grundablauf,
+       - TrackingReport-Publisher,
+       - Diagnostics-Publisher,
+       - Datenalterüberwachung.
+
+     Nicht darin vorhanden:
+       - Flugrichtungsbefehl,
+       - PX4-/ArduPilot-Schnittstelle,
+       - Safety Supervisor.
+
+  10. C++-OpenCV-DNN-Detector als Referenz und CPU-Fallback
+
+      Datei:
+        src/real_observer/src/onnx_detector_node.cpp
+
+      1:1 nutzbare Bestandteile:
+        - ROS-Bildsubscription,
+        - Letterboxing,
+        - Modell-Ausgabeinterpretation,
+        - Bounding-Box-Rücktransformation,
+        - TargetDetection-Publisher,
+        - Messung der Inferenzzeit,
+        - CPU-Fallback.
+
+      Für den Jetson-Produktivbetrieb wird die Inferenzimplementierung durch
+      TensorRT ersetzt. Die ROS-Schnittstelle und große Teile des
+      Pre-/Postprocessings können erhalten bleiben.
+
+  11. Parameter- und Topic-Struktur
+
+      Datei:
+        configs/real/observer.yaml
+
+      1:1 als Konfigurationsstruktur nutzbar:
+        - Topicnamen,
+        - Confidence-Schwelle,
+        - Kalmanparameter,
+        - Sensor-Timeouts,
+        - Handoff-Fenster,
+        - CPA-Horizont.
+
+      Die konkreten Zahlenwerte müssen nach echten Messungen neu abgestimmt
+      werden. Die Struktur kann bleiben.
+
+  12. ROS-2-Launch-Grundstruktur
+
+      Datei:
+        src/real_observer/launch/observer.launch.py
+
+      1:1 nutzbar:
+        - gemeinsamer Start von Detector und Observer,
+        - Laden der Parameterdatei,
+        - Auswahl des Backends.
+
+      Später kommen Kamera-, Radar-, Telemetrie-, tf- und Diagnose-Nodes hinzu.
+
+  13. Replay- und HIL-Grundlage
+
+      Dateien:
+        scripts/real/replay_simulation.py
+        scripts/smoke_real_hil.sh
+
+      1:1 nutzbar:
+        - reproduzierbares Einspielen vorhandener Simulationsaufnahmen,
+        - Test der realen ROS-Schnittstellen,
+        - Prüfung von Radartrack und Kamera-Handoff.
+
+  14. Build- und Verifikationsstruktur des Realpfads
+
+      Dateien:
+        scripts/build_real.sh
+        scripts/verify_real.sh
+        scripts/real/build_workspace.sh
+        tests/test_real_observer.py
+        src/real_observer/tests/test_observer_core.cpp
+
+      1:1 als Entwicklungs- und Regressionstestbasis nutzbar.
+
+  15. Rosbag-/Logging-Konzept
+
+      Datei:
+        scripts/record_real.sh
+
+      1:1 als Grundstruktur nutzbar. Die Liste der Topics muss später um
+      Jetson-Telemetrie, Autopilotstatus, Safety-Status und gegebenenfalls
+      Rohsensordaten erweitert werden.
+
+
+KATEGORIE B: VORHANDEN, ABER VOR DEM REALFLUG ANZUPASSEN
+-------------------------------------------------------
+
+Diese Komponenten müssen nicht neu erfunden werden, können aber nicht
+unverändert als flugfertig betrachtet werden.
+
+  1. YOLO-Modell
+
+     Vorhanden:
+       trainiertes Modell, ONNX-Export und nachgewiesene Simulationserkennung.
+
+     Anpassung erforderlich:
+       - Validierung auf echten AR0234-Bildern,
+       - Test nach Entfernung, Perspektive und Zielpixelgröße,
+       - Analyse von False Positives,
+       - gegebenenfalls Fine-Tuning mit Realaufnahmen,
+       - erneuter ONNX-Export und TensorRT-Bau.
+
+  2. C++-Detektor
+
+     Vorhanden:
+       funktionierender ONNX/OpenCV-DNN-Pfad.
+
+     Anpassung erforderlich:
+       - TensorRT-FP16 statt OpenCV-DNN als primäres Jetson-Backend,
+       - CUDA-Puffer und asynchrone Verarbeitung,
+       - Jetson-Kameraformat,
+       - Performance- und Temperaturtelemetrie,
+       - optional getrennte Engines für 640 und 960.
+
+  3. Visuelle Entfernungsschätzung
+
+     Vorhanden:
+       Referenzentfernung beim Handoff plus Skalierung über Bounding-Box-Breite.
+
+     Anpassung erforderlich:
+       - echte Zielabmessungen und Perspektivabhängigkeit berücksichtigen,
+       - Fehler/Kovarianz real messen,
+       - Bounding-Box-Änderungen durch Roll, Pitch und Ansicht berücksichtigen,
+       - gegebenenfalls Radarentfernung länger als reine Initialisierung nutzen,
+         jedoch klar von der visuellen Navigation trennen.
+
+  4. Kalman-Parameter
+
+     Vorhanden:
+       vollständige Filterstruktur.
+
+     Anpassung erforderlich:
+       - Prozessrauschen anhand realer Zielmanöver bestimmen,
+       - Messrauschen von Radar und Kamera empirisch bestimmen,
+       - variable Zeitabstände korrekt verwenden,
+       - Kovarianzen und Ausreißergrenzen abstimmen.
+
+  5. Kamera-Handoff
+
+     Vorhanden:
+       stabile Trefferlogik und gelatchter Wechsel.
+
+     Anpassung erforderlich:
+       - reale Confidence-Verteilung auswerten,
+       - Handoff-Schwellen auf Realbilder abstimmen,
+       - Verhalten bei längerer Verdeckung definieren,
+       - Reacquisition getrennt von einem Rückfall auf Radarnavigation lösen.
+
+  6. ROI-Strategie
+
+     Vorhanden in der Simulation:
+       - 960er Such-ROI,
+       - 640er Tracking-ROI,
+       - Rücktransformation in Vollbildkoordinaten.
+
+     Anpassung erforderlich:
+       - C++-Implementierung im Realpfad,
+       - reale Kameraauflösung und Bildformat,
+       - Radar-/Gimbal-basierte ROI-Zentrierung,
+       - Verhalten an Bildgrenzen,
+       - Benchmark auf Jetson.
+
+  7. Radar-Kamera-Fusion
+
+     Vorhanden:
+       Radarinitialisierung und anschließend visueller Updatepfad.
+
+     Anpassung erforderlich:
+       - reales Radarprotokoll,
+       - Track-ID und Mehrzielassoziation,
+       - Radar-/Kamera-Zeitsynchronisation,
+       - Radar-zu-Kamera-Extrinsik,
+       - reale Kovarianzen.
+
+  8. Kameraprofil
+
+     Vorhanden:
+       AR0234-Geometrie, 1920 x 1200, 30 FPS, 3-Mikrometer-Pixel,
+       21,88-mm-Optik und 15-Grad-FOV als Simulationsprofil.
+
+     Anpassung erforderlich:
+       - echte intrinsische Kalibrierung ersetzt Nominalwerte,
+       - echte Verzerrung,
+       - tatsächliche Brennweite/Fokuslage,
+       - echte Belichtungs- und Gainparameter,
+       - Kamera-zu-Body-Extrinsik.
+
+  9. TensorRT-Buildskript
+
+     Vorhanden:
+       scripts/prepare_jetson_fp16.sh und scripts/build_tensorrt_fp16.sh.
+
+     Anpassung/Validierung erforderlich:
+       - auf dem konkreten Jetson ausführen,
+       - mit dessen JetPack-/TensorRT-Version prüfen,
+       - Workspacegröße an 8 GB anpassen,
+       - Engine-Ausgabe gegen ONNX vergleichen,
+       - Engine- und Modellversion koppeln.
+
+  10. Simulierte Navigationsmathematik
+
+      Vorhanden:
+        - vorhergesagter Schnittpunkt,
+        - geglättete Radarführung,
+        - visuelle Sichtlinienrate,
+        - Proportional-Navigation,
+        - Kurvenratenbegrenzung.
+
+      Übernehmbar:
+        mathematische Ideen, Grenzwerte, Testfälle und Teile der
+        filterunabhängigen Berechnungen.
+
+      Nicht direkt übernehmbar:
+        der aktuelle Python-Simulationsloop und seine direkten Gazebo-
+        Bewegungsänderungen. Für den Realbetrieb muss daraus ein unabhängiger,
+        getesteter Guidance-Baustein mit Fahrzeugzustand, Unsicherheit und
+        sicheren Standoff-Zielen entstehen.
+
+
+KATEGORIE C: NOCH NICHT VORHANDEN UND NEU HINZUZUFÜGEN
+------------------------------------------------------
+
+Diese Komponenten fehlen tatsächlich. Ohne sie kann das System nicht als
+reales vollständiges Flugtracking-System arbeiten.
+
+  1. Jetson-aarch64-Setup
+     - Installation für JetPack,
+     - ROS-2-/C++-Build auf aarch64,
+     - reproduzierbares setup_jetson.sh,
+     - systemd-Start und Recovery.
+
+  2. Echter AR0234-Kameratreiber im Projekt
+     - CSI/Argus/V4L2-Anbindung,
+     - ROS-Image-Publisher,
+     - CameraInfo-Publisher,
+     - Hardwarezeitstempel,
+     - Frame-Drop-Diagnose.
+
+  3. Reale Kamerakalibrierung
+     - Intrinsik,
+     - Verzerrung,
+     - Kamera-zu-Body-Extrinsik,
+     - gegebenenfalls Gimbal-Extrinsik.
+
+  4. Produktiver TensorRT-C++-Node
+     - Engine Runtime,
+     - CUDA Streams,
+     - Speicherpuffer,
+     - GPU-Preprocessing,
+     - NMS/Postprocessing,
+     - Diagnostics.
+
+  5. C++-ROI-Manager
+     - Radar-Such-ROI,
+     - visuelles Tracking-ROI,
+     - 960/640-Umschaltung,
+     - Bildrandbehandlung,
+     - Reacquisition.
+
+  6. Reale Fahrzeugtelemetrie
+     - PX4- oder ArduPilot-Eingang,
+     - /vehicle/odometry,
+     - Orientierung und Drehraten,
+     - GPS-/Estimatorstatus,
+     - ENU-/NED-Konvertierung.
+
+  7. Reale Radar-Anbindung
+     - Hardwareauswahl,
+     - Treiber/Protokoll,
+     - Track-ID,
+     - Position/Geschwindigkeit/Kovarianz,
+     - Mehrzielassoziation.
+
+  8. Reale Gimbal-Anbindung, falls Gimbal verwendet wird
+     - Winkelrückmeldung,
+     - Zeitstempel,
+     - tf-Transformation,
+     - Begrenzungen und Fehlerstatus.
+
+  9. Vollständiger tf-Baum und Zeitsynchronisation
+     - map/odom/base_link,
+     - camera_link/camera_optical_frame,
+     - radar_link,
+     - gegebenenfalls Gimbalframes,
+     - Sensorzeitversatzkompensation.
+
+  10. Safety Supervisor
+      - Mindestabstand,
+      - Geofence,
+      - Höhen-/Geschwindigkeits-/Kurvenratenlimits,
+      - Track-Freshness,
+      - maximale Unsicherheit,
+      - Pilot Override,
+      - Not-Abbruch,
+      - Hold/Loiter/Return-to-Launch bei Fehlern.
+
+  11. Realer Guidance-Node
+      - Zielzustand als Eingang,
+      - sicherer Standoff-/Begleitpunkt statt Kontaktziel,
+      - Sollwerte mit Unsicherheit,
+      - keine direkte Motorsteuerung,
+      - vollständig getrennt vom Detektor.
+
+  12. Autopilot-Schnittstelle
+      - MAVLink/PX4 oder ArduPilot,
+      - zunächst nur Telemetrie,
+      - später begrenzte Offboard-Sollwerte,
+      - Heartbeat und Timeout,
+      - Moduswechsel nur unter Safety-Freigabe.
+
+  13. Hardware-Watchdog und Prozessüberwachung
+      - Node-Liveness,
+      - Neustartstrategie,
+      - Brownout-/Temperaturreaktion,
+      - Logrotation,
+      - definierter sicherer Zustand bei Jetson-Ausfall.
+
+  14. Jetson-Telemetrie
+      - CPU/GPU-Auslastung,
+      - RAM/VRAM,
+      - Temperatur,
+      - Power Mode,
+      - Leistungsaufnahme,
+      - Thermal Throttling,
+      - Pipeline-FPS und Queue-Alter.
+
+  15. Realer Testdatensatz
+      - AR0234-Aufnahmen,
+      - echte Entfernungen,
+      - verschiedene Ansichten/Hintergründe,
+      - Annotationen,
+      - unabhängiger Testsplit,
+      - Qualitäts- und Reichweitenauswertung.
+
+
+KATEGORIE D: BLEIBT AUSSCHLIESSLICH SIMULATION UND WIRD NICHT AUF DIE DROHNE KOPIERT
+----------------------------------------------------------------------------------
+
+  - Gazebo Harmonic,
+  - Ogre2-Renderer,
+  - Shahed-3D-Modell,
+  - Gazebo-Weltgenerator,
+  - virtuelle Radar-Ground-Truth,
+  - direkte Gazebo-Modellbewegung,
+  - Gazebo-Kontaktsensor,
+  - Sphere/Box-Kollisionsprüfung,
+  - Simulations-Ground-Truth-Positionen,
+  - simulierte Kontakt-/Kollisionsabbruchbedingung,
+  - SLURM-L40S-Startskripte,
+  - Simulationsvideo-Renderer und Topdown-Grafik.
+
+Diese Komponenten bleiben sehr wertvoll für Regressionstests, HIL und
+Fehleranalyse. Sie gehören aber nicht in die Jetson-Flugruntime.
+
+
+KURZFORM DER ÜBERNAHME
+----------------------
+
+Direkt übernehmen:
+  - Modellgewichte und ONNX,
+  - ROS-Nachrichten,
+  - C++-Kalman-Kern,
+  - CPA-Berechnung,
+  - Sichtstrahlmathematik,
+  - Freshness-Logik,
+  - Observer-Grundstruktur,
+  - OpenCV-CPU-Referenzpfad,
+  - Replay-, Test- und Logging-Grundlage.
+
+Anpassen und weiterverwenden:
+  - Detector intern auf TensorRT umstellen,
+  - ROI-Logik in C++ übertragen,
+  - Kalman-/Handoff-Parameter mit Realmessungen abstimmen,
+  - Kamera- und Radartransformationen kalibrieren,
+  - Navigationsmathematik aus dem Simulator in einen unabhängigen sicheren
+    Guidance-Node überführen.
+
+Neu hinzufügen:
+  - Jetson-Setup,
+  - echte Sensor- und Fahrzeugtreiber,
+  - TensorRT-C++-Runtime,
+  - tf und Zeitsynchronisation,
+  - Safety Supervisor,
+  - begrenzte Autopilot-Schnittstelle,
+  - reale Datensätze und Flugtests.
+
+Nicht auf Hardware übernehmen:
+  - Gazebo/Ogre2,
+  - virtuelle Ground Truth,
+  - Simulationskontaktprüfung,
+  - direkte simulierte Bewegungssteuerung.
+
+
+2. EMPFOHLENE HARDWARE FÜR DEN ERSTEN PROTOTYP
+==============================================
+
+2.1 Compute
+-----------
+
+Empfehlung:
+  NVIDIA Jetson Orin Nano Super Developer Kit, 8 GB, mit NVMe.
+
+Im Projekt hinterlegtes Zielprofil:
+  - 8 GB Speicher,
+  - ca. 102 GB/s Speicherbandbreite,
+  - bis 25 W Ziel-Leistungsaufnahme,
+  - TensorRT,
+  - FP16 als erste Zielpräzision,
+  - ONNX als neutrales Modellformat,
+  - NVMe statt nur microSD für Logs und Rosbags.
+
+Zusätzlich benötigt:
+  - NVMe SSD, sinnvoll mindestens 256 GB, besser 512 GB,
+  - aktive Kühlung,
+  - stabile, ausreichend dimensionierte DC/DC-Versorgung,
+  - Sicherung und Spannungsüberwachung,
+  - mechanische Vibrationsentkopplung,
+  - kurze und gesicherte Kamera-/CSI-Verbindung.
+
+
+2.2 Hauptkamera
+---------------
+
+Empfehlung:
+  Arducam B0429 mit onsemi AR0234.
+
+Zielwerte:
+  - Global Shutter,
+  - Farbe,
+  - 1920 x 1200,
+  - 30 FPS als belastbarer erster Betriebsmodus,
+  - 3,0 Mikrometer Pixel,
+  - Sensorfläche ca. 5,76 x 3,60 mm,
+  - M12-Objektivanschluss.
+
+Objektiv:
+  - ungefähr 22 mm Brennweite,
+  - ungefähr 15 Grad horizontales FOV,
+  - mechanisch fixierbarer Fokus,
+  - keine lose verstellbare Iris/Fokussierung im Flug.
+
+Vor Bestellung prüfen:
+  - konkrete Jetson-/JetPack-Kompatibilität des Kameramoduls,
+  - CSI-Port und Anzahl der Lanes,
+  - verfügbare Treiberversion,
+  - maximaler Full-Resolution-FPS-Modus,
+  - Kabellänge und Stecker,
+  - Objektivfreigängigkeit und Sensorabdeckung,
+  - IR-Cut-Filter,
+  - Lieferumfang des Objektivs.
+
+
+2.3 Autopilot und Flugplattform
+-------------------------------
+
+Für einen sicheren Prototyp sinnvoll:
+
+  - separater Flight Controller, zum Beispiel Pixhawk-Klasse,
+  - PX4 oder ArduPilot,
+  - Jetson nur als Companion Computer,
+  - der Flight Controller bleibt für Stabilisierung, RC-Failsafe, Geofence,
+    Return-to-Launch und Motorsteuerung verantwortlich,
+  - Jetson darf nicht direkt Motoren ansteuern,
+  - RC-Pilot muss jederzeit die Kontrolle übernehmen können.
+
+Erforderliche Daten vom Flight Controller:
+
+  - Zeitstempel,
+  - Position,
+  - Geschwindigkeit,
+  - Orientierung,
+  - Drehraten,
+  - Flugmodus,
+  - GPS-Qualität,
+  - Batteriespannung und Strom,
+  - Failsafe-Status.
+
+
+2.4 Optionales Gimbal
+---------------------
+
+Eine 15-Grad-Telekamera ist empfindlich gegen Ausrichtungsfehler. Deshalb sind
+zwei Architekturen möglich:
+
+  A. Kamera fest im Rumpf
+     - leichter und einfacher,
+     - Flugkörper muss selbst auf das Ziel ausgerichtet werden,
+     - hohe Anforderungen an Lagekontrolle und mechanische Ausrichtung.
+
+  B. Stabilisiertes Gimbal
+     - bessere Bildstabilität und Zielzentrierung,
+     - zusätzliche Masse, Stromverbrauch und Regelung,
+     - Gimbalwinkel müssen präzise und zeitgestempelt an ROS 2 geliefert werden,
+     - Kamera-zu-Gimbal- und Gimbal-zu-Body-Transformation müssen kalibriert
+       werden.
+
+Für die ersten Bodentests kann ein festes Kameragestell verwendet werden. Vor
+bewegten Flugtests muss entschieden werden, welche Architektur tatsächlich
+geflogen wird.
+
+
+3. ZIELARCHITEKTUR AUF DER DROHNE
+=================================
+
+Empfohlener Datenfluss:
+
+  AR0234-Kamera
+       |
+       v
+  CSI/Argus- oder validierter V4L2-Treiber
+       |
+       +--> CameraInfo + Hardware-Zeitstempel
+       |
+       v
+  C++ Frame-Preprocessor
+       - optionales Debayering
+       - Farbraumkonvertierung
+       - 960er Such-ROI
+       - 640er Tracking-ROI
+       - Letterbox nur wenn erforderlich
+       |
+       v
+  C++ TensorRT FP16
+       - YOLO26n-P2
+       - Detection + Confidence
+       - Inferenzlatenz und Queue-Alter protokollieren
+       |
+       v
+  C++ Track Manager
+       - stabile Klassifikation
+       - Bounding-Box-Assoziation
+       - Visual Kalman Filter
+       - Datenalter/Freshness
+       - Track-Lost-Logik
+       |
+       +<-- Radartrack
+       +<-- CameraInfo
+       +<-- Gimbalwinkel
+       +<-- Eigenposition und Eigenlage
+       |
+       v
+  C++ World-Track / CPA / sichere Guidance-Empfehlung
+       |
+       v
+  Safety Supervisor
+       - Mindestabstand
+       - Geofence
+       - Höhenlimit
+       - Geschwindigkeitslimit
+       - Datenalter
+       - Trackverlust
+       - Pilot Override
+       - maximal zulässige Befehlsdauer
+       |
+       v
+  zunächst nur Anzeige/Logging
+       |
+       v
+  später begrenzte, überwachte Sollwertschnittstelle zum Autopilot
+
+Wichtig:
+  Safety Supervisor und Autopilot bleiben logisch getrennt von YOLO. Eine
+Detection darf niemals unmittelbar einen Motor- oder Fluglagenbefehl erzeugen.
+
+
+4. DETAILLIERTE MEILENSTEINE
+============================
+
+MEILENSTEIN 0: SOFTWAREBASELINE EINFRIEREN
+------------------------------------------
+
+Ziel:
+  Einen reproduzierbaren Ausgangsstand schaffen, bevor Hardwaretreiber und
+  Jetson-spezifische Änderungen beginnen.
+
+Aufgaben:
+  - aktuellen Quellcode in Git committen,
+  - Modell-Checksummen prüfen,
+  - Configs versionieren,
+  - Job 154336 als Referenzlauf archivieren,
+  - result.json, Videos und Log sichern,
+  - README an das neue AR0234-Profil 1920 x 1200 sowie 960/640 anpassen,
+  - alte Aussagen zu 4K und 1920er Inferenz markieren oder entfernen,
+  - Versionsschema für Modell, Config und Software festlegen,
+  - Git-Tag erstellen, zum Beispiel sim-ar0234-baseline-v1.
+
+Abnahmekriterien:
+  - bash scripts/verify.sh läuft fehlerfrei,
+  - alle Tests bestehen,
+  - ONNX-Checksumme ist dokumentiert,
+  - Referenzlauf und genaue Config sind eindeutig zuordenbar,
+  - ein neuer Rechner kann das Projekt mit setup.sh installieren.
+
+Ergebnisartefakte:
+  - Git-Tag,
+  - Referenz-result.json,
+  - Referenzvideos,
+  - Software-/Modell-/Config-Versionsliste.
+
+
+MEILENSTEIN 1: HARDWARE BESCHAFFEN UND ELEKTRISCHEN BENCH AUFBAUEN
+----------------------------------------------------------------
+
+Ziel:
+  Jetson und Kamera unabhängig von einer fliegenden Plattform stabil betreiben.
+
+Aufgaben:
+  - Jetson Orin Nano Super 8 GB beschaffen,
+  - NVMe einbauen,
+  - aktive Kühlung montieren,
+  - AR0234-Kameramodul und 22-mm-M12-Objektiv beschaffen,
+  - geeignete CSI-Kabel und mechanische Halterung beschaffen,
+  - Labornetzteil oder abgesicherte DC/DC-Versorgung verwenden,
+  - Leerlauf- und Laststrom messen,
+  - thermisch ungünstigen Einbau vermeiden,
+  - Seriennummern und Hardware-Revisionen dokumentieren.
+
+Abnahmekriterien:
+  - Jetson bootet wiederholt fehlerfrei,
+  - NVMe wird erkannt,
+  - Temperatur bleibt im Leerlauf stabil,
+  - Kamera wird elektrisch erkannt,
+  - keine USB-/CSI-Abbrüche bei mindestens 60 Minuten Betrieb,
+  - Spannungsversorgung bleibt unter Last stabil.
+
+Ergebnisartefakte:
+  - Hardwarestückliste,
+  - Verkabelungsplan,
+  - Fotos des Bench-Aufbaus,
+  - gemessener Leerlauf- und Lastverbrauch.
+
+
+MEILENSTEIN 2: REPRODUZIERBARES JETSON-BASISSYSTEM
+--------------------------------------------------
+
+Ziel:
+  Einen reproduzierbaren Jetson-Softwarestand herstellen.
+
+Aufgaben:
+  - unterstützte JetPack-/L4T-Version installieren,
+  - CUDA und TensorRT aus genau dieser JetPack-Version verwenden,
+  - ROS-2-Version für den Jetson festlegen,
+  - CMake, Compiler, OpenCV, ROS-Abhängigkeiten installieren,
+  - Projekt-Build für aarch64 definieren,
+  - Setupskript für Jetson getrennt vom x86-Pixi-Setup erstellen,
+  - Systemdienste und automatische Startreihenfolge definieren,
+  - CPU-/GPU-Power-Mode dokumentieren,
+  - Zeitsynchronisation konfigurieren,
+  - unnötige Hintergrunddienste vermeiden.
+
+Wichtig:
+  Das vorhandene x86-Pixi-Lock darf nicht einfach auf aarch64 erzwungen werden.
+  JetPack bestimmt die kompatiblen CUDA- und TensorRT-Versionen.
+
+Abnahmekriterien:
+  - frischer Jetson kann mit dokumentierten Befehlen aufgebaut werden,
+  - C++-ROS-Workspace baut reproduzierbar,
+  - nvidia-smi beziehungsweise Jetson-Telemetrie funktioniert,
+  - TensorRT-Beispiel läuft auf der GPU,
+  - nach Neustart ist die Umgebung weiterhin vollständig.
+
+Ergebnisartefakte:
+  - scripts/setup_jetson.sh oder gleichwertige Installationsanleitung,
+  - JetPack-/L4T-/CUDA-/TensorRT-Versionsdatei,
+  - Build-Log,
+  - System-Image- oder Wiederherstellungsanleitung.
+
+
+MEILENSTEIN 3: REALE KAMERA IN BETRIEB NEHMEN
+---------------------------------------------
+
+Ziel:
+  Stabile, korrekt zeitgestempelte AR0234-Bilder erhalten.
+
+Aufgaben:
+  - Hersteller-Kameratreiber passend zur JetPack-Version installieren,
+  - 1920 x 1200 bei 30 FPS aktivieren,
+  - Global-Shutter-Modus bestätigen,
+  - Pixel- und Farbausgabeformat dokumentieren,
+  - Belichtungszeit manuell begrenzen,
+  - Gain-Grenzen festlegen,
+  - automatische Belichtung auf schnelle Bewegungen testen,
+  - ROS-2-Kameranode oder GStreamer/V4L2/Argus-Adapter erstellen,
+  - /camera/image_raw und /camera/camera_info publizieren,
+  - Hardware- beziehungsweise Capture-Zeitstempel erhalten,
+  - Dropped Frames und Queue-Alter messen,
+  - Fokus auf reale Testdistanz einstellen und mechanisch sichern.
+
+Messungen:
+  - tatsächliche FPS,
+  - Inter-Frame-Jitter,
+  - Capture-to-ROS-Latenz,
+  - Dropped Frames,
+  - CPU- und Speicherlast,
+  - Bildschärfe bei kurzer Belichtung,
+  - Temperatur nach längerer Laufzeit.
+
+Abnahmekriterien:
+  - mindestens 30 Minuten 1920 x 1200 bei 30 FPS ohne Treiberabbruch,
+  - weniger als 0,1 Prozent verlorene Frames im Bench-Test,
+  - monotone und plausible Zeitstempel,
+  - CameraInfo stimmt mit der verwendeten Auflösung überein,
+  - Fokus verändert sich bei Vibrationstest nicht sichtbar,
+  - Bildaufnahme blockiert den ROS-Executor nicht.
+
+
+MEILENSTEIN 4: KAMERA UND KOORDINATENSYSTEME KALIBRIEREN
+-------------------------------------------------------
+
+Ziel:
+  Pixelmessungen korrekt in Sichtstrahlen und Fahrzeugkoordinaten umrechnen.
+
+Aufgaben:
+  - intrinsische Kalibrierung bei 1920 x 1200 durchführen,
+  - Brennweitenparameter fx/fy bestimmen,
+  - Principal Point cx/cy bestimmen,
+  - Verzerrungskoeffizienten bestimmen,
+  - Reprojection Error dokumentieren,
+  - Kamera-zu-Body-Extrinsik messen,
+  - bei Gimbal: Kamera-zu-Gimbal und Gimbal-zu-Body messen,
+  - bei Radar: Radar-zu-Body beziehungsweise Radar-zu-World ausrichten,
+  - vollständigen ROS-tf-Baum definieren,
+  - Vorzeichenkonventionen für Roll/Pitch/Yaw prüfen,
+  - Zeitversatz zwischen Kamera, Radar, IMU und Odometrie messen.
+
+Erforderlicher tf-Baum, beispielhaft:
+
+  map
+    -> odom
+      -> base_link
+        -> gimbal_base
+          -> camera_link
+            -> camera_optical_frame
+        -> radar_link
+
+Abnahmekriterien:
+  - Reprojection Error innerhalb eines vorher festgelegten Grenzwerts,
+  - ein bekanntes Ziel erscheint im berechneten Weltstrahl an der richtigen
+    Richtung,
+  - keine Achsenvertauschung oder Spiegelung,
+  - statische Extrinsik ist dokumentiert und versioniert,
+  - Zeitversatz ist bekannt oder kompensiert.
+
+
+MEILENSTEIN 5: TENSORRT-FP16 AUF DEM JETSON BAUEN UND BENCHMARKEN
+----------------------------------------------------------------
+
+Ziel:
+  Das vorhandene ONNX-Modell effizient auf der Jetson-GPU ausführen.
+
+Aufgaben:
+  - ONNX und JSON-Metadaten auf Jetson kopieren,
+  - ONNX-Checksumme prüfen,
+  - Engine direkt auf dem Jetson bauen,
+  - scripts/prepare_jetson_fp16.sh ausführen,
+  - trtexec-Log archivieren,
+  - 320, 640 und optional 960 separat evaluieren,
+  - FP16 zunächst als Standard verwenden,
+  - Warm-up und Dauerlast messen,
+  - GPU-Takt und Power Mode dokumentieren,
+  - p50/p95/p99-Latenz messen,
+  - VRAM/RAM, Temperatur und Leistungsaufnahme messen,
+  - Thermal Throttling über mindestens 30 Minuten prüfen.
+
+Wichtig:
+  Ein auf der L40S gebautes TensorRT-Engine darf nicht auf dem Orin verwendet
+  werden. Das Engine muss auf der Zielplattform und mit deren TensorRT-Version
+  gebaut werden.
+
+Abnahmekriterien:
+  - Engine wird ohne Parserfehler gebaut,
+  - Ausgabe entspricht dem ONNX-Referenzmodell innerhalb definierter Toleranz,
+  - keine Speicherlecks über 30 Minuten,
+  - stabile Latenz ohne fortschreitendes Thermal Throttling,
+  - 640er Modus erreicht die erforderliche Pipelinefrequenz mit Reserve,
+  - Rohbenchmark und End-to-End-Benchmark werden getrennt angegeben.
+
+Ergebnisartefakte:
+  - Jetson-spezifisches .engine-File,
+  - Timing Cache,
+  - trtexec-Log,
+  - Benchmark-CSV,
+  - Versions- und Power-Mode-Angaben.
+
+
+MEILENSTEIN 6: PRODUKTIVEN C++-TENSORRT-NODE IMPLEMENTIEREN
+----------------------------------------------------------
+
+Ziel:
+  OpenCV-DNN als primäre Jetson-Inferenz durch einen echten TensorRT-C++-Pfad
+  ersetzen, CPU-ONNX aber als Referenz/Fallback erhalten.
+
+Aufgaben:
+  - TensorRT-C++-Runtime anbinden,
+  - Engine laden und Binding-Dimensionen validieren,
+  - CUDA Stream verwenden,
+  - vorallokierte GPU-/CPU-Puffer verwenden,
+  - Pinned Memory prüfen,
+  - Bildvorverarbeitung möglichst auf GPU ausführen,
+  - Letterboxing und Koordinatenrücktransformation testen,
+  - Postprocessing/NMS korrekt implementieren,
+  - exakt gleiche TargetDetection-Nachricht publizieren,
+  - Backend über CLI/ROS-Parameter umschaltbar machen,
+  - Backends mindestens:
+       tensorrt_fp16
+       opencv_cpu
+  - optional:
+       opencv_cuda
+  - Backend, Engine-Checksumme und Latenz in Diagnostics veröffentlichen,
+  - Fail-Fast bei falscher Engine oder falschen Dimensionen.
+
+Abnahmekriterien:
+  - TensorRT- und CPU-Backend liefern auf einem Referenzdatensatz vergleichbare
+    Bounding Boxen und Confidences,
+  - keine dynamischen Speicherallokationen im normalen Frame-Loop,
+  - keine wachsende Queue,
+  - p95 Frame-to-Detection-Latenz erfüllt den festgelegten Grenzwert,
+  - Prozess beendet sich sauber bei SIGINT/SIGTERM,
+  - bei defektem Engine-File wird eine klare Fehlermeldung ausgegeben.
+
+
+MEILENSTEIN 7: DYNAMISCHE ROI-PIPELINE AUS DER SIMULATION ÜBERNEHMEN
+------------------------------------------------------------------
+
+Ziel:
+  Kleine entfernte Ziele erkennen, ohne jedes vollständige Sensorbild teuer zu
+  inferieren.
+
+Aufgaben:
+  - 960-x-960-Such-ROI implementieren,
+  - 640-x-640-Tracking-ROI implementieren,
+  - ROI zunächst aus Radar-/Gimbalrichtung zentrieren,
+  - nach stabilem Handoff ROI aus visuellem Kalman-Track zentrieren,
+  - ROI-Grenzen am Bildrand korrekt behandeln,
+  - Bounding Boxes in Vollbildkoordinaten zurücktransformieren,
+  - Handoff weiterhin erst nach stabiler semantischer Detection erlauben,
+  - Handoff latched halten,
+  - Track-Lost-Verhalten definieren,
+  - keine stille Radar-Navigation nach Kamera-Handoff,
+  - ROI-Größe und Inferenzgröße pro Frame loggen,
+  - optional gelegentlichen Full-Frame-Reacquisition-Takt untersuchen.
+
+Noch zu entscheiden:
+  Ein statisches 640er Engine kann ein 960er ROI auf 640 herunterrechnen. Wenn
+  echte 960er TensorRT-Inferenz gewünscht ist, wird ein separates statisches
+  960er Engine oder ein korrekt getestetes dynamisches Engine benötigt. Beide
+  Varianten müssen auf dem Jetson hinsichtlich Qualität und Latenz verglichen
+  werden.
+
+Abnahmekriterien:
+  - ROI verlässt das Ziel bei normaler Bewegung nicht unnötig,
+  - keine Koordinatenfehler beim Wechsel 960 -> 640,
+  - Detection-Qualität auf aufgezeichneten Szenen ist mindestens so gut wie die
+    definierte Referenz,
+  - ROI-Pipeline erreicht die Ziel-FPS mit CPU-Reserve,
+  - ein verlorener Track führt zu einem definierten sicheren Zustand.
+
+
+MEILENSTEIN 8: ECHTE TELEMETRIE-, RADAR- UND GIMBAL-SCHNITTSTELLEN
+----------------------------------------------------------------
+
+Ziel:
+  Simulationszustände vollständig durch echte, zeitgestempelte Eingangsdaten
+  ersetzen.
+
+Aufgaben Fahrzeug:
+  - PX4-/ArduPilot-Telemetrie empfangen,
+  - Fahrzeugposition und -geschwindigkeit nach /vehicle/odometry abbilden,
+  - Koordinatenrahmen ENU/NED eindeutig konvertieren,
+  - Orientierung und Zeitstempel übertragen,
+  - GPS-/Estimatorqualität in Diagnostics veröffentlichen.
+
+Aufgaben Radar:
+  - konkretes Radar auswählen,
+  - Herstellerprotokoll anbinden,
+  - Radartrack nach /radar/target_odometry abbilden,
+  - Track-ID, Kovarianz, Datenalter und Messqualität ergänzen,
+  - Mehrzielverhalten definieren,
+  - Radar-zu-Kamera-Assoziation testen.
+
+Aufgaben Gimbal:
+  - Winkel mit Hardwarezeitstempel empfangen,
+  - Roll/Pitch/Yaw-Konvention prüfen,
+  - Gimbal-Latenz messen,
+  - Winkel in tf veröffentlichen,
+  - Anschlag- und Geschwindigkeitsgrenzen behandeln.
+
+Abnahmekriterien:
+  - alle Topics haben monotone, plausible Zeitstempel,
+  - Freshness-Watchdogs reagieren korrekt,
+  - Koordinatentransformationen sind durch bekannte Testpositionen validiert,
+  - bei Ausfall jedes einzelnen Sensors entsteht eine klare Diagnose,
+  - kein veralteter Messwert wird unbegrenzt weiterverwendet.
+
+
+MEILENSTEIN 9: REPLAY UND HARDWARE-IN-THE-LOOP VOLLSTÄNDIG VALIDIEREN
+------------------------------------------------------------------
+
+Ziel:
+  Die reale C++-Pipeline gegen reproduzierbare Simulationsdaten testen, bevor
+  ein realer Flug stattfindet.
+
+Aufgaben:
+  - vorhandenen Replay-Pfad mit Job 154336 testen,
+  - Radar-, Odometrie-, Kamera- und Gimbaldaten zeitlich korrekt wiedergeben,
+  - Ground-Truth nur in der Auswertung verwenden,
+  - künstliche Verzögerungen einfügen,
+  - Frame Drops einfügen,
+  - Radar Drops einfügen,
+  - YOLO-Misses einfügen,
+  - falsche und rückwärts laufende Zeitstempel testen,
+  - CPU-/GPU-Überlast simulieren,
+  - Prozessabbruch und Wiederanlauf testen,
+  - alle gestarteten Prozesse nach jedem Test beenden.
+
+Abnahmekriterien:
+  - Radartrack wird reproduzierbar initialisiert,
+  - stabiler YOLO-Handoff wird erreicht,
+  - Handoff erfolgt höchstens einmal,
+  - Track-Lost wird bei veralteten Detections erkannt,
+  - kein Radar-/Kamera-Flattern nach Handoff,
+  - Diagnostics melden jeden injizierten Fehler,
+  - kein Hintergrundprozess bleibt übrig.
+
+
+MEILENSTEIN 10: BODENTEST MIT REALER KAMERA UND REALER ZIELDROHNE
+----------------------------------------------------------------
+
+Ziel:
+  Reale Bilddaten sammeln und Detection/Tracking ohne Flugrisiko bewerten.
+
+Testaufbau:
+  - Jetson und Kamera fest auf Stativ oder Prüfstand,
+  - zweite Drohne am Boden oder kontrolliert in großer Entfernung,
+  - keine autonome Bewegung der Beobachterplattform,
+  - klar abgesperrter Bereich,
+  - alle Rohdaten als Rosbag und Video aufzeichnen.
+
+Testfälle:
+  - verschiedene Distanzen,
+  - Front-, Seiten- und Heckansicht,
+  - unterschiedliche Hintergründe,
+  - Himmel, Horizont, Vegetation und Gebäude,
+  - unterschiedliche Sonnenstände,
+  - verschiedene Belichtungszeiten,
+  - stehende und langsam bewegte Zieldrohne,
+  - teilweise Verdeckung,
+  - Ziel nahe am Bildrand.
+
+Zu messen:
+  - Zielgröße in Pixeln,
+  - Detection-Confidence,
+  - Precision/Recall,
+  - False Positives pro Minute,
+  - First-Detection-Distanz,
+  - Handoff-Zeit,
+  - Track-Unterbrechungen,
+  - Inferenzlatenz,
+  - End-to-End-Latenz,
+  - Dropped Frames.
+
+Abnahmekriterien:
+  - Mindestqualität auf einem zuvor festgelegten Testdatensatz,
+  - False-Positive-Rate innerhalb Grenzwert,
+  - Handoff nur bei stabilen semantischen Treffern,
+  - keine unbemerkten Zeitstempel-/Kalibrierfehler,
+  - alle Ergebnisse sind reproduzierbar und archiviert.
+
+
+MEILENSTEIN 11: MODELL MIT REALDATEN VALIDIEREN UND GEGEBENENFALLS NACHLERNEN
+-----------------------------------------------------------------------------
+
+Ziel:
+  Den Domain Gap zwischen Gazebo und realer Kamera schließen.
+
+Aufgaben:
+  - reale AR0234-Aufnahmen sammeln,
+  - Daten nach Entfernung, Perspektive, Zielpixelgröße und Hintergrund
+    stratifizieren,
+  - Ground Truth sauber annotieren,
+  - getrennte Train-/Validation-/Test-Splits anlegen,
+  - keine nahezu identischen Videoframes über Splits verteilen,
+  - Simulation und reale Daten getrennt auswerten,
+  - Precision, Recall und mAP nach Objektgröße ausgeben,
+  - besonders kleine Objekte separat bewerten,
+  - False Positives analysieren,
+  - bei Bedarf Fine-Tuning durchführen,
+  - neues Modell erneut nach ONNX exportieren,
+  - TensorRT-Engine neu bauen,
+  - Regression gegen bisherigen Referenzdatensatz durchführen.
+
+Abnahmekriterien:
+  - unabhängiger Real-Testsplit,
+  - keine Verschlechterung kritischer Perspektiven,
+  - definierte Mindest-Recall bei kleinen Objekten,
+  - akzeptable False-Positive-Rate,
+  - Modellversion, Datensatzversion und Engine eindeutig gekoppelt.
+
+
+MEILENSTEIN 12: PASSIVER FLUGTEST AUF DER EIGENEN DROHNE
+-------------------------------------------------------
+
+Ziel:
+  Kamera, Jetson und Tracking während eines echten Fluges betreiben, aber noch
+  keinerlei Flugbefehle aus dem Tracking erzeugen.
+
+Aufgaben:
+  - Jetson, Kamera, Kühlung und NVMe vibrationsfest montieren,
+  - elektromagnetische Verträglichkeit prüfen,
+  - Stromverbrauch in Flugkonfiguration messen,
+  - Gewichts- und Schwerpunktänderung prüfen,
+  - passive ROS-Pipeline starten,
+  - Pilot fliegt vollständig manuell beziehungsweise im normalen Autopilotmodus,
+  - TrackingReport nur loggen und anzeigen,
+  - Rohbild, Detections, Odometrie, IMU, Gimbal und Diagnosen aufzeichnen,
+  - Temperatur und Power Mode protokollieren.
+
+Abnahmekriterien:
+  - keine Beeinflussung des Flight Controllers,
+  - keine Brownouts oder Neustarts,
+  - keine thermische Drosselung im geplanten Flugprofil,
+  - Kamera liefert unter Vibration stabile Frames,
+  - Tracking-Zeitstempel bleiben konsistent,
+  - alle Logs sind nach der Landung vollständig lesbar.
+
+
+MEILENSTEIN 13: KOOPERATIVE ZWEI-DROHNEN-TESTS, WEITERHIN PASSIV
+---------------------------------------------------------------
+
+Ziel:
+  Das Tracking gegen eine reale, kooperative Zieldrohne in kontrollierten
+  Flugprofilen prüfen.
+
+Vorgehen:
+  - beide Drohnen mit Piloten,
+  - getrennte Sicherheitsrollen,
+  - festgelegte Höhenstaffelung,
+  - große Mindestabstände,
+  - vorher definierte Flugkorridore,
+  - erste Tests mit parallelen geraden Flügen,
+  - danach langsame Querungen,
+  - danach moderate Kurven,
+  - keinerlei autonome Annäherung aus Trackingdaten.
+
+Teststufen:
+  1. Zieldrohne steht, Beobachterdrohne fliegt langsam.
+  2. Beobachterdrohne steht beziehungsweise hält Position, Ziel fliegt.
+  3. Beide fliegen parallel.
+  4. Ziel quert in großer Entfernung.
+  5. Ziel fliegt moderate Kurven.
+
+Abnahmekriterien:
+  - Track bleibt über definierte Zeit stabil,
+  - Ziel-ID springt nicht auf Hintergrundobjekte,
+  - Bounding-Box- und Welttrackfehler sind quantifiziert,
+  - Radar-/Kamera-Handoff ist reproduzierbar,
+  - Trackverlust führt zu LOST und nicht zu einer falschen fortgesetzten
+    Messung,
+  - Sicherheitspiloten mussten keinen ungeplanten Eingriff durchführen.
+
+
+MEILENSTEIN 14: SICHERE, BEGRENZTE GUIDANCE-SCHNITTSTELLE
+--------------------------------------------------------
+
+Ziel:
+  Erst nach erfolgreicher passiver Validierung eine begrenzte Empfehlung oder
+  Sollwertschnittstelle für einen sicheren Begleit-/Standoff-Punkt schaffen.
+
+Voraussetzungen:
+  - Meilensteine 0 bis 13 bestanden,
+  - formaler Testplan,
+  - Safety Review,
+  - klarer Mindestabstand,
+  - Pilot Override und Not-Abbruch nachgewiesen,
+  - Flugregeln und Genehmigungen geklärt.
+
+Architektur:
+  - Tracking erzeugt nur einen Zielzustand mit Unsicherheit.
+  - Ein separater Guidance-Node berechnet einen sicheren Standoff-Punkt.
+  - Ein separater Safety Supervisor begrenzt oder verwirft den Sollwert.
+  - Der Autopilot entscheidet weiterhin über Stabilisierung und Trajektorie.
+  - Bei jeder veralteten, unplausiblen oder verlorenen Messung wird in Hold,
+    Loiter oder Return-to-Launch gewechselt.
+
+Zwingende Grenzen:
+  - Mindestabstand,
+  - Maximalgeschwindigkeit,
+  - maximale Steig-/Sinkrate,
+  - maximale Kurvenrate,
+  - Geofence,
+  - Höhenkorridor,
+  - maximale Offboard-Dauer,
+  - maximale Datenlatenz,
+  - minimale Tracking-Confidence,
+  - maximale Track-Kovarianz.
+
+Abnahmekriterien zunächst am HIL-Prüfstand:
+  - Befehle bleiben in allen Grenzfällen innerhalb Limits,
+  - Trackverlust erzeugt sofort den definierten sicheren Zustand,
+  - Ausfall von Jetson oder ROS beeinflusst die Grundstabilisierung nicht,
+  - RC-Pilot kann jederzeit übernehmen,
+  - keine Sollwertsprünge bei Radar-/Kamera-Handoff.
+
+
+MEILENSTEIN 15: PROGRESSIVE ASSISTIERTE FLUGTESTS
+------------------------------------------------
+
+Ziel:
+  Die begrenzte Guidance mit großen Sicherheitsmargen schrittweise validieren.
+
+Reihenfolge:
+  1. Software-in-the-Loop.
+  2. Hardware-in-the-Loop mit echtem Autopilot.
+  3. Propellerloser Bench-Test.
+  4. Gefesselter oder anderweitig gesicherter Test, sofern geeignet.
+  5. Eigene Drohne fliegt zu statischem sicheren Wegpunkt.
+  6. Eigene Drohne hält sicheren Offset zu langsamem kooperativem Ziel.
+  7. Langsame Querung mit großem Abstand.
+  8. Moderate Kurven mit großem Abstand.
+
+Nach jeder Stufe:
+  - Logs auswerten,
+  - Grenzverletzungen prüfen,
+  - Abbruchpfade prüfen,
+  - Software nicht automatisch zur nächsten Stufe freigeben.
+
+Abnahmekriterien:
+  - Mindestabstand in allen Testfällen eingehalten,
+  - keine unerwarteten Moduswechsel,
+  - keine unzulässigen Sollwertsprünge,
+  - Trackinglatenz und Flugregelung bleiben innerhalb Grenzwerten,
+  - Pilot Override funktioniert nachweislich.
+
+
+MEILENSTEIN 16: ROBUSTHEIT UND PRODUKTIONSREIFE DES PROTOTYPS
+------------------------------------------------------------
+
+Ziel:
+  Aus einem funktionierenden Demoaufbau einen wiederholbar einsetzbaren
+  Flugprototyp machen.
+
+Aufgaben:
+  - mindestens einstündiger Dauerlauf,
+  - wiederholte Warm-/Kaltstarts,
+  - volle NVMe beziehungsweise Log-Rotation testen,
+  - Kameraabzug im Betrieb testen,
+  - Radarverlust testen,
+  - GPS-/Odometrieverlust testen,
+  - hohe CPU-/GPU-Last testen,
+  - thermische Grenzfälle testen,
+  - Unterspannung testen,
+  - Neustart- und Recovery-Verhalten testen,
+  - Watchdog einführen,
+  - systemd-Startreihenfolge definieren,
+  - Software-/Model-Rollback ermöglichen,
+  - Logs manipulationssicher und eindeutig versionieren,
+  - Ersatzhardware und Wiederherstellungsprozess dokumentieren.
+
+Abnahmekriterien:
+  - keine Speicherlecks,
+  - keine unkontrolliert wachsenden Queues,
+  - keine übrig bleibenden Prozesse nach Stop/Fehler,
+  - definierter Zustand nach jedem Sensor- oder Prozessausfall,
+  - vollständige Diagnose für Kamera, Inferenz, Tracker und Telemetrie,
+  - reproduzierbare Installation auf einem zweiten Jetson.
+
+
+5. KONKRETE PERFORMANCE-KENNZAHLEN
+==================================
+
+Für jede Software-/Hardwareversion sollte mindestens folgende Tabelle erzeugt
+werden:
+
+  Input Size
+  Precision
+  FPS
+  Inference p50/p95/p99 in ms
+  Capture-to-Detection p50/p95/p99 in ms
+  Detection-to-Tracking-Report in ms
+  vollständige Frame-to-Result-Latenz
+  CPU-Auslastung
+  GPU-Auslastung
+  RAM
+  VRAM
+  Leistungsaufnahme
+  Temperatur
+  Thermal-Throttling-Status
+  Dropped Frames
+  Queue-Alter
+  Precision/Recall/mAP
+  False Positives pro Minute
+  Detection-Qualität nach Objektpixelgröße
+
+Mindestens vergleichen:
+
+  - 320 FP16 als Low-Power-Referenz,
+  - 640 FP16 als Standardmodus,
+  - 960 FP16 als Qualitätsreferenz, wenn die Jetson-Reserve ausreicht,
+  - optional 640 INT8 nach Erstellung eines repräsentativen Kalibrierdatensatzes.
+
+Nicht automatisch die höchste FPS wählen. Die Entscheidung muss aus vier
+Kriterien bestehen:
+
+  1. kleine Ziele zuverlässig erkennen,
+  2. niedrige und stabile End-to-End-Latenz,
+  3. vertretbare Leistungsaufnahme und Temperatur,
+  4. CPU-/GPU-Reserve für ROS 2, Kamera, Tracking und Autopilotkommunikation.
+
+Empfohlene vorläufige Reserve:
+  Die Pipeline sollte im Normalbetrieb nicht dauerhaft bei 100 Prozent CPU,
+  GPU oder Speicher laufen. Für kurzzeitige Lastspitzen, Logging und weitere
+  Nodes muss Reserve bleiben.
+
+
+6. QUALITÄTS- UND SICHERHEITSTESTMATRIX
+======================================
+
+6.1 Bildgebung
+--------------
+
+  - volle Sonne,
+  - Gegenlicht,
+  - bedeckter Himmel,
+  - Horizont im Hintergrund,
+  - unruhiger Bodenhintergrund,
+  - Ziel nahe am Bildrand,
+  - kurze und längere Belichtung,
+  - unterschiedliche Gains,
+  - Vibration,
+  - Fokusabweichung,
+  - teilweise Verdeckung.
+
+6.2 Zielgeometrie
+-----------------
+
+  - frontal,
+  - seitlich,
+  - von hinten,
+  - schräg von oben,
+  - schräg von unten,
+  - kleine Pixelgröße,
+  - mittlere Pixelgröße,
+  - große Pixelgröße.
+
+6.3 Bewegung
+------------
+
+  - beide Plattformen stehen,
+  - nur Ziel bewegt sich,
+  - nur eigene Plattform bewegt sich,
+  - Parallelflug,
+  - Querung,
+  - langsame Kurve,
+  - moderate Kurve,
+  - Höhenänderung,
+  - kurzfristige Verdeckung.
+
+6.4 Fehlerfälle
+---------------
+
+  - Kamera liefert keine Frames,
+  - Kamera liefert alte Frames,
+  - FPS fällt ab,
+  - YOLO liefert keine Detection,
+  - YOLO liefert falsche Detection,
+  - Radartrack fällt aus,
+  - Radartrack springt,
+  - Gimbalwinkel fehlen,
+  - Odometrie wird stale,
+  - ROS-Node crasht,
+  - TensorRT-Engine ist inkompatibel,
+  - NVMe ist voll,
+  - Jetson überhitzt,
+  - Versorgungsspannung fällt,
+  - Netzwerk-/MAVLink-Verbindung fällt aus,
+  - Zeit springt oder läuft rückwärts.
+
+Für jeden Fehlerfall dokumentieren:
+  - erwarteter Zustand,
+  - tatsächlicher Zustand,
+  - benötigte Reaktionszeit,
+  - Diagnosemeldung,
+  - Recovery oder sicherer Abbruch.
+
+
+7. AKTUELL BEKANNTE LÜCKEN
+==========================
+
+Software:
+  - README enthält teilweise noch ältere 4K-/1920-Inferenz-Beschreibungen.
+  - Reales C++-TensorRT-Backend fehlt.
+  - Reale C++-ROI-Umschaltung 960/640 fehlt.
+  - Reale Kamera-, Radar-, Gimbal- und Fahrzeugtreiber fehlen.
+  - Vollständiger tf-Baum fehlt.
+  - Hardware-Zeitsynchronisation fehlt.
+  - Safety-Supervisor für eine spätere begrenzte Guidance fehlt.
+  - Autopilot-/Offboard-Ausgabe fehlt absichtlich.
+  - Realpfad nutzt derzeit OpenCV-DNN und statische 640er Eingabe.
+  - OpenCV-CUDA-Backend ist auf dem Zielsystem noch nicht validiert.
+  - Kontinuierliche GPU-/Power-/Temperaturtelemetrie fehlt.
+
+Hardware:
+  - Jetson-Zielhardware wurde in diesem Projektstand noch nicht benchmarked.
+  - AR0234 wurde noch nicht real angeschlossen und kalibriert.
+  - Objektiv und Fokus wurden noch nicht real validiert.
+  - reale Stromversorgung, Kühlung und Vibration sind offen.
+  - Radarhardware ist noch nicht festgelegt beziehungsweise integriert.
+  - Gimbalentscheidung ist offen.
+
+Modell/Daten:
+  - simulierte Erkennungsreichweite ist kein Nachweis für reale Reichweite.
+  - Datensatz enthält nur begrenzt echte sehr kleine Shahed-Abbildungen.
+  - Real-AR0234-Testdatensatz fehlt.
+  - Distanz-, Perspektiv- und Hintergrundmetriken fehlen.
+  - INT8-Kalibrierdatensatz fehlt.
+
+Flugtest:
+  - bisher keine reale Flugplattform angebunden.
+  - bisher keine passiven realen Fluglogs.
+  - bisher keine kooperativen Zwei-Drohnen-Tests.
+  - bisher keine HIL-Anbindung an echten Autopilot.
+
+
+8. EMPFOHLENE NÄCHSTE ARBEITSPAKETE IN KONKRETER REIHENFOLGE
+============================================================
+
+Priorität 1:
+  - aktuellen Code committen und taggen,
+  - README an AR0234 1920 x 1200 und 960/640 anpassen,
+  - Job 154336 als Baseline sichern.
+
+Priorität 2:
+  - Jetson Orin Nano Super, NVMe, Kühlung, AR0234 und 22-mm-Objektiv beschaffen,
+  - elektrischen Bench-Aufbau herstellen.
+
+Priorität 3:
+  - JetPack installieren,
+  - Jetson-Setup dokumentieren,
+  - Kamera mit 1920 x 1200 / 30 FPS stabil betreiben.
+
+Priorität 4:
+  - Kamera intrinsisch kalibrieren,
+  - echte CameraInfo erzeugen,
+  - Fokus und Belichtung für bewegte Ziele festlegen.
+
+Priorität 5:
+  - ONNX auf Jetson prüfen,
+  - TensorRT-FP16-Engine auf Jetson bauen,
+  - 320/640/960 benchmarken.
+
+Priorität 6:
+  - C++-TensorRT-Node implementieren,
+  - CPU-Fallback behalten,
+  - End-to-End-Latenz und Queue-Alter loggen.
+
+Priorität 7:
+  - dynamische 960/640-ROI-Logik in C++ übernehmen,
+  - Simulation-Replay durch die echte C++-Pipeline laufen lassen.
+
+Priorität 8:
+  - reale Kameraaufnahmen auf Stativ sammeln,
+  - Modellqualität und False Positives bewerten,
+  - gegebenenfalls Modell nachtrainieren.
+
+Priorität 9:
+  - Flight Controller nur lesend anbinden,
+  - passive Flugaufzeichnung durchführen,
+  - Vibration, Temperatur, Power und Zeitstempel validieren.
+
+Priorität 10:
+  - kooperative Zwei-Drohnen-Tests weiterhin passiv durchführen,
+  - erst danach über eine streng begrenzte sichere Standoff-Guidance entscheiden.
+
+
+9. NÜTZLICHE BEFEHLE DES AKTUELLEN PROJEKTS
+===========================================
+
+x86-Entwicklungsrechner einrichten:
+
+  bash scripts/setup.sh
+
+Gesamten nativen Simulationsstand prüfen, ohne Simulation zu starten:
+
+  bash scripts/verify.sh
+
+Reale C++-Komponenten bauen:
+
+  bash scripts/build_real.sh
+
+Reale passive Komponenten prüfen:
+
+  bash scripts/verify_real.sh
+
+Passiven Observer starten, wenn echte ROS-Kameratopics vorhanden sind:
+
+  REAL_INFERENCE_BACKEND=opencv_cpu bash scripts/run_real_observer.sh
+
+Aufzeichnung der realen Topics:
+
+  bash scripts/record_real.sh
+
+Simulationsaufnahme durch den Realpfad replayen:
+
+  python scripts/real/replay_simulation.py /pfad/zur/intercept_aufnahme
+
+HIL-Smoke-Test mit einer vorhandenen Aufnahme:
+
+  bash scripts/smoke_real_hil.sh /pfad/zur/intercept_aufnahme
+
+ONNX auf dem Cluster exportieren:
+
+  sbatch scripts/export_model.slurm --imgsz 640
+
+TensorRT-FP16-Engine auf dem Jetson bauen:
+
+  bash scripts/prepare_jetson_fp16.sh
+
+Wichtig:
+  prepare_jetson_fp16.sh muss auf dem aarch64-Jetson ausgeführt werden.
+
+
+10. DEFINITION OF DONE FÜR EINEN FLUGTAUGLICHEN TRACKING-PROTOTYP
+================================================================
+
+Das System ist erst dann als flugtauglicher Tracking-Prototyp fertig, wenn:
+
+  [ ] Jetson-Aufbau reproduzierbar installierbar ist.
+  [ ] AR0234 bei 1920 x 1200 / 30 FPS stabil läuft.
+  [ ] Kamera intrinsisch und extrinsisch kalibriert ist.
+  [ ] Hardware-Zeitstempel und Sensorzeitsynchronisation validiert sind.
+  [ ] TensorRT FP16 in C++ produktiv läuft.
+  [ ] CPU-Fallback weiterhin verfügbar ist.
+  [ ] 960er Suche und 640er Tracking real implementiert sind.
+  [ ] Detection- und Trackingqualität auf einem echten Testdatensatz gemessen ist.
+  [ ] False-Positive- und Track-Lost-Verhalten bekannt sind.
+  [ ] Kamera-, Radar-, Gimbal- und Fahrzeugdaten Freshness-Watchdogs besitzen.
+  [ ] tf-Koordinatenrahmen vollständig und geprüft sind.
+  [ ] End-to-End-Latenz p50/p95/p99 bekannt ist.
+  [ ] CPU-, GPU-, RAM-, Temperatur- und Powerreserve nachgewiesen ist.
+  [ ] mindestens ein Dauerlauf ohne Speicherleck bestanden wurde.
+  [ ] Prozesscleanup und Neustart nach Fehlern geprüft sind.
+  [ ] passiver Flugtest ohne Einfluss auf den Flight Controller bestanden wurde.
+  [ ] kooperative Zwei-Drohnen-Tests mit großem Sicherheitsabstand bestanden sind.
+  [ ] Pilot Override, Geofence und Not-Abbruch nachgewiesen sind.
+  [ ] Trackverlust immer zu einem sicheren Zustand führt.
+  [ ] Software-, Modell-, Engine- und Kalibrierungsversion gemeinsam protokolliert
+      werden.
+
+Für eine spätere begrenzte Guidance zusätzlich:
+
+  [ ] unabhängiger Safety Supervisor vorhanden.
+  [ ] Mindestabstand technisch erzwungen.
+  [ ] Sollwerte in Geschwindigkeit, Höhe und Kurvenrate begrenzt.
+  [ ] Autopilot bleibt bei Jetson-Ausfall vollständig stabil und kontrollierbar.
+  [ ] HIL-Tests aller Fehlerfälle bestanden.
+  [ ] formaler Flugtestplan und Freigabe vorhanden.
+
+
+11. KURZZUSAMMENFASSUNG
+=======================
+
+Bereits vorhanden:
+  - native containerfreie Simulation,
+  - ROS 2 Jazzy und Gazebo Harmonic/Ogre2,
+  - GPU-Rendering und GPU-YOLO auf dem Cluster,
+  - AR0234-ähnliches 1920-x-1200-/15-Grad-Kameraprofil,
+  - 960er Erfassung und 640er Tracking in der Simulation,
+  - Radar-Kalman und visuelles Kalman-Tracking,
+  - gelatchter Radar-zu-Kamera-Handoff,
+  - aktive Simulationsnavigation,
+  - physikalische Kontaktprüfung nur in Gazebo,
+  - Videos, Topdown-Ansicht, Frame- und Ergebnislogs,
+  - C++-Realobserver,
+  - C++-ONNX-Detector,
+  - typisierte ROS-2-Nachrichten,
+  - passive CPA-Schätzung,
+  - Freshness-Diagnosen,
+  - Replay/HIL-Grundlage,
+  - ONNX-Modell und TensorRT-FP16-Buildskript.
+
+Die wichtigsten noch fehlenden Schritte:
+  - echte Jetson-/Kamera-Inbetriebnahme,
+  - Kamera- und Koordinatenkalibrierung,
+  - produktiver C++-TensorRT-Node,
+  - dynamische ROI-Logik im Realpfad,
+  - echte Kamera-/Radar-/Gimbal-/Autopilottreiber,
+  - Realbilddatensatz und Modellvalidierung,
+  - passive Boden- und Flugtests,
+  - Power-/Thermal-/Vibrationsvalidierung,
+  - erst danach eine separate, sicher begrenzte Standoff-Guidance.
+
+Der unmittelbar nächste technische Meilenstein sollte nicht die Flugsteuerung
+sein. Zuerst müssen Jetson, AR0234, Kalibrierung und TensorRT-C++ auf dem
+Prüfstand stabil und messbar funktionieren.

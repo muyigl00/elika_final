@@ -1,0 +1,89 @@
+benchmark:
+  start_distance_m: 2000.0
+  minimum_distance_m: 50.0
+  altitude_m: 100.0
+  speeds_kmh: [600, 800, 1000, 1200]
+  sample_rate_hz: 30.0
+  required_consecutive_detections: 3
+  confirmation_policy: any_sensor
+  maximum_frames_per_case: 10000
+  stop_policy: minimum_distance_only
+  frame_queue_size: 4
+
+rendering:
+  engine: ogre2
+  headless: true
+
+motion:
+  # World axes are x-forward, y-right, z-up. Camera coordinates below use
+  # forward/right/down for the exposure integration model.
+  direction_world: [1.0, 0.0, 0.0]
+  direction_camera: [1.0, 0.0, 0.0]
+  exposure_s: 0.001       # 1/1000 s; sweepable from the CLI
+  blur_samples: 7
+
+acquisition:
+  # Ultralytics otherwise leaves OpenCV at one effective worker.
+  opencv_threads: 2
+  connected_components_algorithm: grana
+  roi_size_px: 960
+  processing_interval_frames: 3
+  background_update_interval: 1
+  difference_threshold: 8
+  min_blob_area_px: 1
+  max_blob_area_px: 144
+  max_blob_dimension_px: 20
+  association_radius_px: 24
+  confirmation_hits: 3
+  confirmation_window: 5
+  max_missed_frames: 2
+  background_alpha: 0.02
+  roi_enabled: true
+  roi_size_px: 640
+
+classification:
+  stable_hits: 3
+  stability_window: 5
+
+tracking:
+  confirmation_hits: 3
+  confirmation_window: 5
+  stable_frames: 8
+  max_missed_frames: 8
+  association_radius_px: 64
+  position_alpha: 0.65
+
+cameras:
+  tele_rgb:
+    # Representative airborne zoom-camera video mode (DJI H30-class).
+    width: 3840
+    height: 2160
+    fps: 30.0
+    horizontal_fov_deg: 18.0
+    far_clip_m: 12000.0
+    mode: rgb
+    profile: airborne_4k_zoom
+detector:
+  weights: models/detector/shahed_full_best.pt
+  class_name: shahed
+  confidence_threshold: 0.20
+  iou_threshold: 0.45
+  # Jetson-oriented default: the 4K image is retained for acquisition, then a
+  # native-resolution 640 px ROI is passed to the small P2 detector.
+  inference_size: 640
+  center_gate_fraction: 0.25
+  device: "0"
+
+target:
+  model_sdf: models/shahed_136/model.sdf
+  # Front view for the downloaded Wikimedia STL. Fully configurable.
+  roll_deg: -90.0
+  pitch_deg: 0.0
+  yaw_deg: 90.0
+
+output:
+  save_all_raw_frames: false
+  save_video: true
+  video_fps: 30.0
+  radar_width: 1280
+  radar_height: 720

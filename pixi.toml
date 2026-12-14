@@ -1,0 +1,44 @@
+[workspace]
+name = "elika-shahed-tracker"
+version = "0.1.0"
+description = "Containerless passive ROS 2 real-sensor, HIL and Gazebo evaluation"
+channels = ["https://prefix.dev/robostack-jazzy", "https://prefix.dev/conda-forge"]
+platforms = [{ name = "linux-64-cuda-12-8", platform = "linux-64", cuda = "12.8" }]
+
+[dependencies]
+python = "3.12.*"
+setuptools = "<82"
+ros-jazzy-ros-base = "*"
+ros-jazzy-ros-gz-sim = "*"
+ros-jazzy-ros-gz-bridge = "*"
+ros-jazzy-ros-gz-interfaces = "*"
+ros-jazzy-cv-bridge = "*"
+opencv = "*"
+pyyaml = "*"
+pytest = "8.*"
+onnx = ">=1.21,<1.22"
+cuda-version = "12.8.*"
+cuda-libraries = "12.8.*"
+libgl-devel = "*"
+pkg-config = "*"
+cxx-compiler = "*"
+
+[pypi-dependencies]
+# The current conda-forge Linux builds of PyTorch 2.10+ require CUDA >=12.9.
+# Use the official CUDA 12.8 wheels so the native environment matches the
+# cluster's available CUDA 12.8 modules while remaining fully Pixi-managed.
+torch = { version = "==2.11.0", index = "https://download.pytorch.org/whl/cu128" }
+torchvision = { version = "==0.26.0", index = "https://download.pytorch.org/whl/cu128" }
+ultralytics = "==8.4.148"
+# CUDA-12 TensorRT builder/runtime for reproducible x86 GPU INT8 quality tests.
+# Target-specific CAM/RK3576 deployment still requires a separately built RKNN model.
+tensorrt-cu12 = "==11.5.0.63"
+onnxruntime-gpu = "*"
+onnxslim = ">=0.1.82"
+nvidia-modelopt = { version = ">=0.44", extras = ["onnx"] }
+
+[tasks]
+verify = "bash scripts/verify.sh"
+verify-real = "bash scripts/verify_real.sh"
+build-real = "bash scripts/build_real.sh"
+smoke-local = "bash scripts/run_native.sh configs/benchmark.yaml --smoke"

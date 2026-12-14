@@ -1,0 +1,26 @@
+{
+  "created_utc": "2026-11-30T23:14:34.358084+00:00",
+  "target": "rk3576",
+  "precision": "INT8",
+  "source_onnx": "deploy/firefly/conversion/shahed_yolo26n_p2_640.onnx",
+  "source_sha256": "b94df03d677643c33cc9e13df1041223060da11c12793ceafd965aa829990bf9",
+  "rknn": "deploy/firefly/models/shahed_yolo26n_p2_640_int8.rknn",
+  "rknn_sha256": "cae43e5969d38c070eece68619ac357a1cc2897b4f8ffb3e2f12470d8cc697c1",
+  "output_nodes": [
+    "/model.29/Sigmoid_output_0",
+    "/model.29/Mul_2_output_0"
+  ],
+  "calibration_images": 360,
+  "normalization": {
+    "mean": [
+      0,
+      0,
+      0
+    ],
+    "std": [
+      255,
+      255,
+      255
+    ]
+  }
+}

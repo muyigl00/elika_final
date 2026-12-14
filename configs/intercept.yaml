@@ -1,0 +1,177 @@
+intercept:
+  radar_radius_m: 7000.0
+  initial_target_radius_m: 7500.0
+  closest_approach_m: 3000.0
+  altitude_m: 100.0
+  target_speed_kmh: 300.0
+  pursuer_max_speed_kmh: 400.0
+  collision_distance_m: 3.0
+  # Declare a miss only after a close approach and a sustained opening range.
+  miss_abort_arm_distance_m: 1500.0
+  miss_abort_growth_m: 50.0
+  miss_abort_consecutive_frames: 15
+  radar_rate_hz: 10.0
+  radar_position_noise_std_m: 5.0
+  kalman_acceleration_std_mps2: 12.0
+  control_rate_hz: 30.0
+  random_seed: 136
+  maximum_sim_time_s: 300.0
+  launch_trigger: radar_entry
+  launch_after_target_x_m: 0.0
+
+# Gazebo rigid-body contact plus conservative continuous collision detection.
+# The legacy 3 m center-distance threshold remains a logged proximity metric,
+# but only these physical colliders terminate a run as a collision.
+physical_contact:
+  enabled: true
+  target_box_size_m: [2.0, 0.5, 3.0]
+  pursuer_radius_m: 0.5
+  sensor_rate_hz: 1000.0
+  continuous_detection: true
+
+target_maneuver:
+  # Independent occasional changes: long holds and short cosine-smoothed transitions.
+  speed_variation_kmh: 25.0
+  speed_change_interval_s: 18.0
+  lateral_amplitude_m: 15.0
+  lateral_change_interval_s: 22.0
+  altitude_amplitude_m: 10.0
+  altitude_change_interval_s: 25.0
+  transition_duration_s: 3.0
+  random_seed: 7241
+
+target_flight_path:
+  mode: held_offsets
+  max_bank_deg: 35.0
+  align_yaw_to_velocity: false
+  segments: []
+
+rendering:
+  engine: ogre2
+  headless: true
+
+deployment_target:
+  platform: nvidia_jetson_orin_nano_super_8gb
+  memory_gb: 8
+  memory_bandwidth_gbps: 102
+  maximum_power_w: 25
+  sparse_int8_tops: 67
+  storage: nvme
+  model_exchange_format: onnx
+  inference_backend: tensorrt
+  precision: fp16
+  simulation_backend: pytorch_cuda
+  performance_emulated: false
+
+camera:
+  # Arducam B0429 / onsemi AR0234 daylight profile.
+  width: 1920
+  height: 1200
+  fps: 30.0
+  horizontal_fov_deg: 15.0
+  far_clip_m: 12000.0
+  mode: rgb
+  profile: arducam_b0429_ar0234_22mm_tele
+  sensor_model: onsemi_ar0234
+  shutter_type: global
+  pixel_pitch_um: 3.0
+  sensor_width_mm: 5.76
+  sensor_height_mm: 3.60
+  lens_mount: m12
+  lens_focal_length_mm: 21.88
+  simulated_shutter_model: global_snapshot
+
+acquisition:
+  # Leave CPU capacity for Gazebo, camera I/O and ROS 2.
+  opencv_threads: 2
+  # Radar/gimbal prediction keeps the target near the image center. Search the
+  # native 4K pixels in this ROI instead of labelling all 8.29 million pixels.
+  connected_components_algorithm: grana
+  roi_size_px: 960
+  # Run lightweight candidate acquisition on every 30 FPS camera frame.
+  processing_interval_frames: 1
+  background_update_interval: 1
+  disable_after_camera_handoff: true
+  difference_threshold: 8
+  min_blob_area_px: 1
+  max_blob_area_px: 196
+  max_blob_dimension_px: 24
+  association_radius_px: 32
+  confirmation_hits: 2
+  confirmation_window: 3
+  max_missed_frames: 3
+  background_alpha: 0.02
+
+classification:
+  # candidate | first_yolo | stable_yolo
+  # The 10 px2 threshold is the validated default: 1 px2 was too unstable,
+  # while larger thresholds delayed or prevented camera takeover.
+  handoff_mode: candidate
+  candidate_handoff_min_area_px: 10
+  candidate_handoff_requires_confirmation: true
+  candidate_handoff_stable_frames: 5
+  stable_hits: 3
+  stability_window: 5
+
+tracking:
+  # Candidate handoff uses image bearing/LOS rate only. Motion-blob dimensions
+  # are intentionally never interpreted as physical target range.
+  candidate_bearing_only_guidance: true
+  optical_flow_window_px: 31
+  optical_flow_max_level: 3
+  optical_flow_max_error: 50.0
+  optical_flow_max_fb_error_px: 3.0
+  optical_flow_max_missed_frames: 3
+  bearing_rate_filter_alpha: 0.35
+  confirmation_hits: 3
+  confirmation_window: 5
+  stable_frames: 8
+  max_missed_frames: 8
+  association_radius_px: 64
+  position_alpha: 0.65
+  visual_kalman_acceleration_std_px_s2: 500.0
+  visual_kalman_measurement_noise_std_px: 4.0
+  visual_kalman_max_velocity_px_s: 3000.0
+  visual_world_kalman_acceleration_std_mps2: 20.0
+  visual_range_fraction_noise: 0.05
+  visual_min_position_noise_m: 2.0
+  maneuver_prediction_horizon_s: 2.0
+  # Stabilize radar acquisition before semantic camera handoff. The predicted
+  # crossing remains responsive, while single noisy radar updates no longer
+  # cause visible course or camera steps.
+  radar_intercept_smoothing_time_constant_s: 0.8
+  radar_gimbal_smoothing_time_constant_s: 0.35
+  radar_gimbal_max_rate_deg_s: 120.0
+  terminal_full_frame_range_m: 400.0
+  proportional_navigation_gain: 3.0
+  maximum_navigation_turn_rate_deg_s: 12.0
+  terminal_course_lock_bbox_width_px: 500.0
+  terminal_course_lock_center_error_px: 120.0
+  terminal_course_lock_los_rate_deg_s: 1.0
+
+detector:
+  weights: models/detector/shahed_full_best.pt
+  class_name: shahed
+  confidence_threshold: 0.20
+  iou_threshold: 0.45
+  # 960 acquisition ROI, then a lower-cost 640 tracking ROI after handoff.
+  inference_size: 960
+  roi_size_px: 960
+  acquisition_inference_size: 960
+  acquisition_roi_size_px: 960
+  tracking_inference_size: 640
+  tracking_roi_size_px: 640
+  inference_fps: 10.0
+  device: "0"
+
+target:
+  model_sdf: models/shahed_136/model.sdf
+  roll_deg: -90.0
+  pitch_deg: 0.0
+  yaw_deg: 90.0
+
+output:
+  save_video: true
+  video_fps: 30.0
+  radar_width: 1280
+  radar_height: 720

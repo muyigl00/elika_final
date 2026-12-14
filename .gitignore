@@ -1,0 +1,52 @@
+# Local environments and package caches
+.pixi/
+.venv/
+venv/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# ROS / CMake build products
+build/
+install/
+log/
+!log/.gitkeep
+compile_commands.json
+CMakeCache.txt
+CMakeFiles/
+
+# Generated runs and media
+results/*
+!results/.gitkeep
+recordings/*
+!recordings/.gitkeep
+*.mp4
+*.avi
+*.mkv
+*.bag
+*.db3
+
+# Generated inference artifacts (the checked-in RKNN/ONNX files are retained)
+*.engine
+*.plan
+*.cache
+*.trt
+calibration/
+deploy/firefly/build/
+deploy/firefly/third_party/
+deploy/firefly/conversion/.venv/
+deploy/firefly/conversion/data/
+
+# Local tools downloaded by setup scripts
+tools/*
+!tools/.gitkeep
+
+# Diagnostics and editor files
+core
+core.*
+*.log
+.DS_Store
+.idea/
+.vscode/
+*~

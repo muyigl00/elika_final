@@ -1,0 +1,164 @@
+PROJEKT-KURZÜBERBLICK: DROHNENERKENNUNG UND -TRACKING
+=====================================================
+
+Projektordner:
+  elika
+
+Stand:
+  14.11.2026
+
+
+1. ZIEL UND MOTIVATION
+----------------------
+
+Das Projekt untersucht, wie eine eigene Drohne ein anderes Flugobjekt zunächst
+per Radar erfasst und anschließend mit einer Telekamera, YOLO und Kalman-
+Filtern visuell verfolgt. Die Entwicklung beginnt bewusst in einer Simulation:
+Flugwege, Geschwindigkeiten, Sensorfehler, Erkennungsreichweite und verlorene
+Tracks können dort sicher, reproduzierbar und mit bekannter Ground Truth
+getestet werden. Dadurch lassen sich Wahrnehmung und Tracking verbessern, bevor
+teure Hardware oder reale Flüge gefährdet werden.
+
+Der aktuelle Realpfad ist absichtlich ein passiver Beobachter. Er erkennt und
+verfolgt ein Ziel, berechnet aber noch keine Befehle für PX4, ArduPilot oder
+Motoren. Ein späterer Realtest soll zunächst eine sichere Verfolgung mit
+Mindestabstand, Geofence und Pilot Override ermöglichen. Der simulierte Kontakt
+zwischen den Modellen ist nur ein Algorithmus- und Simulationskriterium und
+kein Ziel für reale Flugversuche.
+
+
+2. WAS AUFGEBAUT WURDE
+----------------------
+
+Die Software ist containerfrei und unabhängig vom ursprünglichen Projekt
+aufgebaut. Auf einem x86_64-Linux-Rechner installiert ein einziges setup.sh
+eine lokale Pixi-Umgebung. Darin befinden sich ROS 2 Jazzy, Gazebo Harmonic,
+Ogre2, CUDA-Bibliotheken, PyTorch, Ultralytics, OpenCV und ONNX. Docker,
+Apptainer, sudo, systemweites ROS oder eine zusätzliche venv sind nicht nötig.
+
+Die Simulation enthält:
+
+  - eine Radarstation mit standardmäßig 7 km Erfassungsradius,
+  - eine bewegliche Shahed-Zieldrohne mit variierbaren Flugwegen,
+  - eine eigene simulierte Drohne am Radarmittelpunkt,
+  - Radarpositionen mit Messrauschen und einen 3D-Kalman-Filter,
+  - eine GPU-gerenderte RGB-Telekamera,
+  - frühe Kandidatenerkennung für kleine bewegte Bildregionen,
+  - YOLO-Klassifikation und Bounding-Box-Detection,
+  - einen stabilen, gelatchten Wechsel von Radar- auf Kameratracking,
+  - visuelles Kalman-Tracking und Sichtlinienauswertung,
+  - eine vereinfachte aktive Navigation innerhalb der Simulation,
+  - Gazebo-Kollisionskörper und kontinuierliche Kontaktprüfung,
+  - Abbruch bei Kontakt, Timeout, Radarbereichsende oder erkanntem Fehlanflug,
+  - Kamera- und Topdown-Videos, Screenshots, Frame-Logs und result.json.
+
+Vor dem Kamera-Handoff sagt der Radar-Kalman-Filter einen zukünftigen
+Kreuzungspunkt voraus. Erst nach mehreren stabilen YOLO-Treffern übernimmt die
+Kamera. Dieser Wechsel bleibt anschließend aktiv; einzelne YOLO-Aussetzer
+führen nicht zu einem ständigen Wechsel zwischen Radar und Kamera. Nach dem
+Handoff stammen die Navigationsschätzungen aus YOLO-Bounding-Boxen und dem
+visuellen Kalman-Filter, nicht aus einem versteckten Radar-Fallback.
+
+Das aktuelle Kameraprofil orientiert sich am empfohlenen realen Aufbau:
+
+  - Arducam B0429 / onsemi AR0234,
+  - Global Shutter und Farbe,
+  - 1920 x 1200 bei 30 FPS,
+  - 3,0 Mikrometer Pixel,
+  - M12-Objektiv mit etwa 21,88 mm Brennweite,
+  - 15 Grad horizontales Sichtfeld.
+
+Für entfernte kleine Ziele wird nicht das komplette Bild stark verkleinert.
+Während der Suche verwendet YOLO einen nativen 960-x-960-Ausschnitt; nach dem
+Kamera-Handoff wird ein günstigerer 640-x-640-Tracking-Ausschnitt verwendet.
+Die Simulation läuft mit PyTorch/CUDA auf einer Cluster-GPU. Der zuletzt
+validierte L40S-Lauf verarbeitete 1.355 Frames, führte genau einen Kamera-
+Handoff aus und endete erfolgreich mit physikalischem Simulationskontakt.
+
+
+3. REALER C++-/HIL-PFAD
+-----------------------
+
+Parallel zur Simulation wurde ein überwiegend in C++ geschriebener ROS-2-
+Realpfad erstellt. Er besitzt zwei zentrale Nodes:
+
+  1. Der ONNX-Detector liest reale ROS-Kamerabilder, führt Letterboxing und
+     YOLO-Inferenz aus und publiziert eine typisierte TargetDetection mit
+     Bounding Box, Confidence, Klasse, Zeitstempel und Inferenzzeit.
+
+  2. Der Observer kombiniert Detection, CameraInfo, Gimbalwinkel,
+     Radar-Odometrie und Eigen-Odometrie. Er führt einen 3D-Kalman-Filter,
+     wechselt nach stabiler Erkennung von RADAR auf VISION, überwacht das Alter
+     aller Daten und publiziert einen TrackingReport inklusive Zielposition,
+     Zielgeschwindigkeit und passivem Closest Point of Approach.
+
+Der C++-Pfad enthält keine Aktuator-, Offboard- oder Autopilot-Ausgabe. Ein
+gespeicherter Gazebo-Lauf kann jedoch über dieselben ROS-Topics wiedergegeben
+werden. Damit lässt sich der reale Datenpfad als Hardware-in-the-Loop-/Replay-
+Test prüfen, ohne eine Drohne zu starten.
+
+Vorhandene Modellartefakte sind der ursprüngliche PyTorch-Checkpoint und ein
+portables YOLO26n-P2-ONNX-Modell mit 640er Eingabe. Ein Skript baut daraus auf
+dem Ziel-Jetson ein FP16-TensorRT-Engine. Das Engine muss direkt auf dem Jetson
+gebaut werden; ein L40S-/x86-Engine ist nicht auf einen Orin übertragbar.
+
+
+4. WAS DIREKT ÜBERNOMMEN WERDEN KANN
+------------------------------------
+
+Für den Jetson beziehungsweise den realen Prototyp können grundsätzlich
+weiterverwendet werden:
+
+  - trainierte YOLO-Gewichte und das neutrale ONNX-Modell,
+  - ROS-2-Nachrichten für Detection und TrackingReport,
+  - C++-Kalman-Filter und CPA-Berechnung,
+  - Sichtstrahlberechnung aus Bounding Box und CameraInfo,
+  - Freshness- und Timestamp-Überwachung,
+  - Radar-zu-Vision-Handoff-Grundlogik,
+  - Observer-, Diagnose-, Replay-, Rosbag- und Teststruktur,
+  - OpenCV-CPU-Inferenz als Referenz und Fallback,
+  - TensorRT-FP16-Buildskript.
+
+Nicht auf die Drohne kopiert werden Gazebo, Ogre2, 3D-Modelle, virtuelle Ground
+Truth, Simulationskontaktprüfung und SLURM-Skripte. Diese Komponenten bleiben
+als Entwicklungs-, Regressions- und HIL-Testumgebung erhalten.
+
+
+5. WAS NOCH FEHLT
+-----------------
+
+Vor einem realen Einsatz müssen noch folgende Bausteine ergänzt oder validiert
+werden:
+
+  - reproduzierbares Jetson-/JetPack-Setup für aarch64,
+  - echter AR0234-CSI-/Argus-/V4L2-Kameratreiber mit ROS-2-Publisher,
+  - intrinsische Kamera- und Kamera-zu-Body-/Gimbal-Kalibrierung,
+  - produktiver C++-TensorRT-FP16-Node statt OpenCV-DNN als Hauptbackend,
+  - 960/640-ROI-Umschaltung im realen C++-Pfad,
+  - echte Radar-, Gimbal- und Fahrzeugtelemetrie-Treiber,
+  - vollständiger ROS-tf-Baum und Sensor-Zeitsynchronisation,
+  - Realbilddatensatz und Qualitätsmessung nach Entfernung/Perspektive,
+  - Power-, Temperatur-, Latenz- und Vibrationstests auf dem Jetson,
+  - erst später ein separater Guidance-Node, Safety Supervisor und eine
+    begrenzte PX4-/ArduPilot-Schnittstelle für sichere Standoff-Verfolgung.
+
+
+6. EMPFOHLENER NÄCHSTER ABLAUF
+------------------------------
+
+Als Nächstes sollte ein Prüfstand aus Jetson Orin Nano Super 8 GB, NVMe,
+aktiver Kühlung, AR0234 und ungefähr 22-mm-M12-Objektiv aufgebaut werden. Nach
+stabiler Bildaufnahme folgen Kamerakalibrierung und der TensorRT-FP16-Benchmark
+für 320, 640 und optional 960. Danach wird der vorhandene C++-Detector intern
+auf TensorRT umgestellt, während seine ROS-Schnittstelle unverändert bleibt.
+
+Anschließend wird die 960/640-ROI-Logik in den C++-Realpfad übernommen und mit
+Simulations-Replay sowie echten Bodenaufnahmen getestet. Erst nach stabilen
+passiven Flugaufzeichnungen und kooperativen Zwei-Drohnen-Tests mit großem
+Sicherheitsabstand sollte eine begrenzte Guidance-Schnittstelle betrachtet
+werden.
+
+Kurz gesagt: Wahrnehmung, Tracking, Simulation, Replay und die grundlegende
+C++-Architektur existieren bereits. Der nächste Schwerpunkt ist nicht die
+Motorsteuerung, sondern die reale Kamera, Kalibrierung, TensorRT-Inferenz und
+zuverlässige Validierung auf dem Jetson.

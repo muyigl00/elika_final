@@ -1,0 +1,13 @@
+std_msgs/Header header
+string mode
+string source
+bool radar_fresh
+bool odometry_fresh
+bool detection_fresh
+bool track_valid
+geometry_msgs/Point target_position_m
+geometry_msgs/Vector3 target_velocity_mps
+float64 closest_approach_time_s
+float64 closest_approach_distance_m
+float32 detection_confidence
+string status

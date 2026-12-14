@@ -1,0 +1,10 @@
+# Python-only reference environment. This is not the complete simulator stack:
+# ROS 2, Gazebo, Ogre2 and cv_bridge are installed by Pixi (pixi.toml/lock).
+# For a complete, tested installation use: bash scripts/setup.sh
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0
+torchvision==0.26.0
+ultralytics==8.4.148
+onnx>=1.19,<1.20
+PyYAML>=6,<7
+pytest>=8,<9
